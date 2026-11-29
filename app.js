@@ -48,6 +48,14 @@ function loadExerciseDict(){
   return [];
 }
 function saveExerciseDict(list){ localStorage.setItem(K_EXERCISE_DICT, JSON.stringify(list)); }
+
+// Names the user has removed from the autocomplete dropdown. A name can also
+// reach suggestions through saved workouts (history), which are real data and
+// must not be deleted just because a name was a typo — so removal also hides
+// the name here. Typing/saving that name again brings it back.
+const K_HIDDEN_EXERCISES = 'gymlog_hidden_exercises';
+function loadHiddenExercises(){ try{ const r = localStorage.getItem(K_HIDDEN_EXERCISES); if(r) return JSON.parse(r); }catch(e){} return []; }
+function saveHiddenExercises(list){ localStorage.setItem(K_HIDDEN_EXERCISES, JSON.stringify(list)); }
 function uid(){ return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now().toString(36) + Math.random().toString(36).slice(2,10)); }
 function getWeightUnit(){ return localStorage.getItem(K_WEIGHT_UNIT) || 'kg'; }
 function getDisplayName(){ return (localStorage.getItem(K_DISPLAY_NAME) || '').trim(); }
@@ -225,6 +233,8 @@ function rememberExercise(name, muscle, bodyweight){
   const trimmed = sanitizeText(name).trim();
   if(!trimmed) return;
   const key = trimmed.toLowerCase();
+  const hidden = loadHiddenExercises();
+  if(hidden.includes(key)) saveHiddenExercises(hidden.filter(k => k !== key)); // used again on purpose -> back in suggestions
   const existing = exerciseDict.find(e => e.name.toLowerCase() === key);
   const finalMuscle = (muscle !== undefined && muscle !== '') ? muscle : (existing ? existing.muscle : '');
   const finalBodyweight = (bodyweight !== undefined) ? !!bodyweight : (existing ? !!existing.bodyweight : false);
@@ -232,6 +242,20 @@ function rememberExercise(name, muscle, bodyweight){
   exerciseDict.unshift({ name: trimmed, muscle: finalMuscle, bodyweight: finalBodyweight });
   if(exerciseDict.length > 300) exerciseDict.length = 300;
   saveExerciseDict(exerciseDict);
+}
+
+// Removes a name from the saved-exercise list and from autocomplete. Logged
+// workouts and Progress are untouched — only the suggestion goes away.
+function removeSavedExercise(name){
+  const key = name.trim().toLowerCase();
+  exerciseDict = exerciseDict.filter(e => e.name.toLowerCase() !== key);
+  saveExerciseDict(exerciseDict);
+  const hidden = loadHiddenExercises();
+  if(!hidden.includes(key)) saveHiddenExercises(hidden.concat(key));
+}
+function getAutocompleteSuggestions(){
+  const hidden = new Set(loadHiddenExercises());
+  return getExerciseSuggestions().filter(n => !hidden.has(n.toLowerCase()));
 }
 
 function getMuscleForExercise(name){
@@ -349,22 +373,48 @@ function attachExerciseAutocomplete(input, onSelect){
   list.className = 'autocomplete-list';
   wrap.appendChild(list);
 
+  // Scrolling and selecting share the same touches: selecting only happens on
+  // a real tap (click), never on the initial touch, so dragging the list to
+  // scroll can't pick an item by accident. Pressing inside the list is kept
+  // from stealing focus from the input so the list doesn't close mid-scroll.
+  let interacting = false;
+  list.addEventListener('pointerdown', (e) => { interacting = true; e.preventDefault(); });
+  const endInteract = () => setTimeout(() => { interacting = false; }, 300);
+  list.addEventListener('pointerup', endInteract);
+  list.addEventListener('pointercancel', endInteract);
+
   function renderSuggestions(){
     const q = input.value.trim().toLowerCase();
-    const all = getExerciseSuggestions();
-    const matches = (q ? all.filter(n => n.toLowerCase().includes(q) && n.toLowerCase() !== q) : all).slice(0, 6);
+    const all = getAutocompleteSuggestions();
+    const matches = q ? all.filter(n => n.toLowerCase().includes(q) && n.toLowerCase() !== q) : all;
     list.innerHTML = '';
     if(matches.length === 0){ list.classList.remove('open'); return; }
     matches.forEach(name => {
       const item = document.createElement('div');
       item.className = 'autocomplete-item';
-      item.textContent = name;
-      item.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
+
+      const label = document.createElement('span');
+      label.className = 'autocomplete-name';
+      label.textContent = name;
+      label.addEventListener('click', () => {
         input.value = name;
         onSelect(name);
         list.classList.remove('open');
       });
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'autocomplete-del';
+      del.textContent = '✕';
+      del.setAttribute('aria-label', 'Remove ' + name + ' from saved exercises');
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if(!confirm('Remove "' + name + '" from your saved exercises?\n\nYour logged workouts are not affected — it just stops being suggested.')) return;
+        removeSavedExercise(name);
+        renderSuggestions();
+      });
+
+      item.appendChild(label); item.appendChild(del);
       list.appendChild(item);
     });
     list.classList.add('open');
@@ -372,8 +422,16 @@ function attachExerciseAutocomplete(input, onSelect){
 
   input.addEventListener('focus', renderSuggestions);
   input.addEventListener('input', renderSuggestions);
-  input.addEventListener('blur', () => list.classList.remove('open'));
+  input.addEventListener('blur', () => { setTimeout(() => { if(!interacting) list.classList.remove('open'); }, 150); });
 }
+
+// Tapping anywhere outside an open suggestions list closes it (one listener
+// for every list, since the exercise cards are rebuilt on each render).
+document.addEventListener('pointerdown', (e) => {
+  document.querySelectorAll('.autocomplete-list.open').forEach(l => {
+    if(!l.parentElement.contains(e.target)) l.classList.remove('open');
+  });
+});
 
 function createMuscleSelect(currentValue, onChange){
   const select = document.createElement('select');
