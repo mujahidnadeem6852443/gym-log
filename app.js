@@ -2766,11 +2766,10 @@ let sheetMetaCache = null; // { [tabTitle]: sheetId } for the current spreadshee
 // stays that way until the user taps Sign out — there is no timeout. The
 // token-client OAuth flow used here (no backend, so no refresh token) only
 // issues ~1hr access tokens, so the *connection* to Google has to be renewed
-// now and then — which needs a popup. A popup the user didn't ask for can
-// take over the screen (notably in an installed iPhone app), so renewal only
-// ever happens off a real tap: saving a workout, Sync, or the Reconnect sync
-// button (see renewConnection). Until then the account stays signed in,
-// everything keeps working locally, and sync catches up on that tap.
+// now and then — which needs a popup, and browsers only allow that off a real
+// tap. So renewal rides along with the user's next button tap (see the click
+// listener below and renewConnection). Until then the account stays signed
+// in, everything keeps working locally, and sync catches up on that tap.
 function tokenLive(){
   return !!accessToken && Date.now() < tokenExpiry;
 }
@@ -2900,10 +2899,9 @@ function initTokenClientIfReady(){
 
   if(userEmail){
     if(!tokenLive()){
-      // The stored token has expired (app was closed for a while). Don't
-      // open a Google popup at launch — it catches people off guard and can
-      // take over the screen. The account stays signed in ("sync paused"),
-      // and the connection is renewed on the next save / Sync / Reconnect tap.
+      // The stored token has expired (app was closed for a while). No popup
+      // is possible without a tap; the account stays signed in and the first
+      // button tap renews the connection and syncs.
     } else if(!spreadsheetId){
       // The persisted token is still valid, so there's nothing to
       // reconnect — but spreadsheetId itself only ever gets resolved as a
@@ -2947,6 +2945,23 @@ signOutBtn.addEventListener('click', () => {
   refreshAfterIdentitySwitch();
   updateAuthUI();
 });
+
+// Reconnects by itself, so there's no Reconnect button to hunt for: once the
+// ~1hr token has lapsed, the next tap on any button renews it and syncs.
+// Only button taps — never a tap into a text field, where a Google window
+// would steal the keyboard mid-typing — and a failed attempt backs off for
+// two minutes so it can't reappear on every tap.
+const RENEW_RETRY_MS = 2 * 60 * 1000;
+let lastRenewFailAt = 0;
+document.addEventListener('click', (e) => {
+  if(!userEmail || !tokenClient || tokenLive()) return;
+  const btn = e.target.closest && e.target.closest('button');
+  if(!btn || btn === signInBtn || btn === signOutBtn || btn === reconnectBtn) return;
+  if(lastRenewFailAt && Date.now() - lastRenewFailAt < RENEW_RETRY_MS) return;
+  renewConnection()
+    .then(() => { lastRenewFailAt = 0; return syncAll(false).then(ingestFromSheetQuietly); })
+    .catch(() => { lastRenewFailAt = Date.now(); });
+}, true); // capture: runs inside the tap itself, which the popup requires
 
 reconnectBtn.addEventListener('click', () => {
   renewConnection().then(() => syncAll(true)).then(ingestFromSheetQuietly).catch(() => {
@@ -3094,7 +3109,9 @@ function renewConnection(force){
       updateAuthUI();
       resolve(accessToken);
     };
-    tokenClient.requestAccessToken({ prompt: '' });
+    // login_hint: renew for the account already linked here, so Google doesn't
+    // ask "which account?" on a phone signed into several.
+    tokenClient.requestAccessToken({ prompt: '', login_hint: userEmail || undefined });
   });
   // Cleared only after the attempt settles — GIS can report a blocked popup
   // synchronously, i.e. before this assignment, so clearing from inside the
