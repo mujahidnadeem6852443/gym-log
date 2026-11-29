@@ -1,8 +1,9 @@
-const CACHE = 'gymlog-shell-v3';
+const CACHE = 'gymlog-shell-v4';
 const SHELL = [
   './',
   './index.html',
   './app.js',
+  './boot.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png'
@@ -33,7 +34,10 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== location.origin || e.request.method !== 'GET') return;
 
   e.respondWith(
-    fetch(e.request)
+    // cache:'no-cache' revalidates with the server instead of trusting
+    // GitHub Pages' 10-minute HTTP cache — otherwise index.html and app.js
+    // can be served from different releases and the app crashes on start.
+    fetch(e.request, { cache: 'no-cache' })
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE).then((c) => c.put(e.request, copy));

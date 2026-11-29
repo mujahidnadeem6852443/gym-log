@@ -4000,14 +4000,19 @@ if('serviceWorker' in navigator){
 // ---------- Init ----------
 history = mergeHistoryByDay(history); // one-time cleanup for any pre-existing same-day duplicates
 saveHistory();
-if(current.exercises.length === 0){ addExercise(false); } else { renderExercises(); }
-renderHistory();
-renderCalendar();
-renderProgress();
-renderAttendance();
-renderBodyweight();
-updateAuthUI();
-flushStalePendingDeletes(); // clean up anything left over from a session that closed early
+// Each step runs on its own so one bad piece of saved data can only break
+// its own section — never the whole app (a throw here would leave the splash
+// logo up forever).
+[
+  () => { if(current.exercises.length === 0){ addExercise(false); } else { renderExercises(); } },
+  renderHistory,
+  renderCalendar,
+  renderProgress,
+  renderAttendance,
+  renderBodyweight,
+  updateAuthUI
+].forEach(step => { try{ step(); } catch(err){ console.error('Startup step failed:', err); } });
+try{ flushStalePendingDeletes(); } catch(err){ console.error('Startup cleanup failed:', err); } // clean up anything left over from a session that closed early
 
 // Splash screen: shown for ~2s on every open, then fades out.
 setTimeout(() => {
