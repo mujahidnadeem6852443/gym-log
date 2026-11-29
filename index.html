@@ -512,6 +512,22 @@
   .history-search::placeholder{color:var(--muted);}
 
 
+  /* In-app confirmation dialog */
+  .confirm-overlay{
+    position:fixed; inset:0; z-index:90; display:none; align-items:center; justify-content:center;
+    padding:24px; background:rgba(0,0,0,0.62);
+  }
+  .confirm-overlay.open{display:flex;}
+  .confirm-card{
+    width:100%; max-width:340px; background:var(--panel); border:1px solid var(--line);
+    border-radius:16px; padding:20px 18px 16px; box-shadow:0 16px 40px rgba(0,0,0,0.5);
+  }
+  .confirm-title{font-size:13px; font-weight:800; letter-spacing:1px; text-transform:uppercase; color:var(--text);}
+  .confirm-message{font-size:14px; line-height:1.5; color:var(--text); opacity:0.9; margin:10px 0 18px; word-break:break-word;}
+  .confirm-actions{display:flex; gap:8px;}
+  .confirm-actions button{flex:1;}
+  .confirm-danger{background:#ff6b6b; color:#1a0707;}
+
   /* Automatic rest / set time + final review */
   .timer-note{font-size:11px; color:var(--muted); margin-top:12px; line-height:1.4;}
   .set-timer-auto{color:var(--blue);}
@@ -810,6 +826,17 @@
     <div class="review-actions">
       <button class="btn-ghost" id="reviewModifyBtn" type="button">✎ Modify</button>
       <button class="btn-stop" id="reviewConfirmBtn" type="button">Confirm &amp; Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="confirm-overlay" id="confirmOverlay">
+  <div class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+    <div class="confirm-title" id="confirmTitle"></div>
+    <div class="confirm-message" id="confirmMessage"></div>
+    <div class="confirm-actions">
+      <button class="btn-ghost" id="confirmCancelBtn" type="button">Cancel</button>
+      <button class="confirm-danger" id="confirmOkBtn" type="button">Remove</button>
     </div>
   </div>
 </div>

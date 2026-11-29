@@ -359,6 +359,35 @@ function renderExerciseBlock(ex, classes){
   return block;
 }
 
+// In-app confirmation dialog (instead of the browser's own confirm() popup,
+// which looks like it belongs to the browser, not the app). Resolves true on
+// the confirm button, false on Cancel / Escape / tapping outside.
+const confirmOverlay = document.getElementById('confirmOverlay');
+const confirmTitle = document.getElementById('confirmTitle');
+const confirmMessage = document.getElementById('confirmMessage');
+const confirmOkBtn = document.getElementById('confirmOkBtn');
+const confirmCancelBtn = document.getElementById('confirmCancelBtn');
+let confirmResolve = null;
+function closeConfirm(result){
+  confirmOverlay.classList.remove('open');
+  const resolve = confirmResolve; confirmResolve = null;
+  if(resolve) resolve(result);
+}
+function confirmDialog({ title, message, confirmLabel = 'Remove', cancelLabel = 'Cancel' }){
+  if(confirmResolve) closeConfirm(false);
+  confirmTitle.textContent = title;
+  confirmMessage.textContent = message;
+  confirmOkBtn.textContent = confirmLabel;
+  confirmCancelBtn.textContent = cancelLabel;
+  confirmOverlay.classList.add('open');
+  confirmCancelBtn.focus(); // the safe choice is the default one
+  return new Promise(resolve => { confirmResolve = resolve; });
+}
+confirmOkBtn.addEventListener('click', () => closeConfirm(true));
+confirmCancelBtn.addEventListener('click', () => closeConfirm(false));
+confirmOverlay.addEventListener('click', (e) => { if(e.target === confirmOverlay) closeConfirm(false); });
+document.addEventListener('keydown', (e) => { if(e.key === 'Escape' && confirmOverlay.classList.contains('open')) closeConfirm(false); });
+
 // Wraps a text input with a lightweight, mobile-reliable suggestion dropdown.
 // Uses pointerdown (not click) with preventDefault so tapping a suggestion
 // never fires the input's blur first — datalist's native behavior is too
@@ -407,10 +436,15 @@ function attachExerciseAutocomplete(input, onSelect){
       del.className = 'autocomplete-del';
       del.textContent = '✕';
       del.setAttribute('aria-label', 'Remove ' + name + ' from saved exercises');
-      del.addEventListener('click', (e) => {
+      del.addEventListener('click', async (e) => {
         e.stopPropagation();
-        if(!confirm('Remove "' + name + '" from your saved exercises?\n\nYour logged workouts are not affected — it just stops being suggested.')) return;
-        removeSavedExercise(name);
+        const ok = await confirmDialog({
+          title: 'Remove exercise?',
+          message: '"' + name + '" will stop being suggested. Your logged workouts are not affected.',
+          confirmLabel: 'Remove'
+        });
+        if(ok) removeSavedExercise(name);
+        input.focus();        // back to typing; focusing re-opens the (updated) list
         renderSuggestions();
       });
 
