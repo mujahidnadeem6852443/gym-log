@@ -9,8 +9,7 @@ const K_DISPLAY_NAME = 'gymlog_display_name';
 const K_ACCESS_TOKEN = 'gymlog_access_token';
 const K_TOKEN_EXPIRY = 'gymlog_token_expiry';
 const K_USER_PICTURE = 'gymlog_user_picture';
-const K_SESSION_STARTED = 'gymlog_session_started';
-const SESSION_MAX_MS = 3 * 60 * 60 * 1000; // 3 hours — a full workout should never need to reconnect
+const K_SESSION_STARTED = 'gymlog_session_started'; // legacy: the old 3-hour cap; only ever cleaned up now
 const K_PENDING_DELETES = 'gymlog_pending_deletes';
 const K_EXERCISE_DICT = 'gymlog_exercise_dict';
 const K_ACTIVE_IDENTITY = 'gymlog_active_identity';
@@ -1174,7 +1173,7 @@ async function saveEditedEntry(entry, newExercises){
     } catch(err){
       entry.synced = false;
       alert(isAuthError(err)
-        ? 'Saved locally. Your Google session expired — sign in again in Settings to push this change to your Sheet.'
+        ? 'Saved locally. Couldn\'t reach Google just now — it\'ll sync automatically once the connection is back (or tap Reconnect sync in Settings).'
         : 'Saved locally, but couldn\'t update Google Sheets (check your connection). It will resync automatically next time.');
     }
   }
@@ -2452,8 +2451,8 @@ const clientIdInput = document.getElementById('clientIdInput');
 const clientIdSave = document.getElementById('clientIdSave');
 const signInBtn = document.getElementById('signInBtn');
 const signInBtnLabel = document.getElementById('signInBtnLabel');
-const reconnectHint = document.getElementById('reconnectHint');
-const setupDetails = document.getElementById('setupDetails');
+const reconnectBtn = document.getElementById('reconnectBtn');
+const accountSub = document.getElementById('accountSub');
 const signOutBtn = document.getElementById('signOutBtn');
 const accountAvatar = document.getElementById('accountAvatar');
 const accountEmail = document.getElementById('accountEmail');
@@ -2477,19 +2476,16 @@ let spreadsheetId = null;
 let sheetMetaCache = null; // { [tabTitle]: sheetId } for the current spreadsheet
 
 // ---------- Session persistence ----------
-// The token-client OAuth flow used here (no backend, so no refresh token)
-// only ever issues short-lived (~1hr) access tokens. Persisting the token
-// itself means a reload or a swiped-away-and-reopened PWA doesn't need to
-// reconnect as long as the token's own lifetime hasn't run out. On top of
-// that, an explicit 3-hour app-level session cap — long enough to cover a
-// full workout — auto-signs-out once it's exceeded, independent of whether
-// the underlying Google browser session is still alive.
-function sessionExpired(){
-  const started = Number(localStorage.getItem(K_SESSION_STARTED) || 0);
-  return !started || (Date.now() - started > SESSION_MAX_MS);
-}
-function startSession(){
-  localStorage.setItem(K_SESSION_STARTED, String(Date.now()));
+// Signed in means "an account is linked on this device" (userEmail) and
+// stays that way until the user taps Sign out — there is no timeout. The
+// token-client OAuth flow used here (no backend, so no refresh token) only
+// issues ~1hr access tokens, so the *connection* to Google is renewed
+// quietly in the background (see keepConnectionAlive below) without ever
+// touching the signed-in state. If a renewal is blocked, the account stays
+// signed in, everything keeps working locally, and sync resumes on the next
+// successful renewal or tap.
+function tokenLive(){
+  return !!accessToken && Date.now() < tokenExpiry;
 }
 function persistToken(){
   if(accessToken){
@@ -2508,12 +2504,10 @@ function clearSession(){
   localStorage.removeItem(K_TOKEN_EXPIRY);
   localStorage.removeItem(K_SESSION_STARTED);
 
-  // Signing out (or timing out) returns this device to its own local-only
+  // Signing out returns this device to its own local-only
   // data — the signed-in account's workouts are archived first, so nothing
   // is lost, but they must not keep showing once nobody's signed in. Pure
-  // data reset only — this runs during early script init too (the 3-hour
-  // session check below), before the UI is ready to re-render; callers
-  // that fire later (sign-out click, the timeout interval) call
+  // data reset only; callers (the sign-out click) call
   // refreshAfterIdentitySwitch() themselves right after this.
   switchActiveIdentity(LOCAL_IDENTITY);
 }
@@ -2532,19 +2526,15 @@ function refreshAfterIdentitySwitch(){
   renderAttendance();
 }
 
-// Restore a still-valid token across reloads/relaunches — skips reconnect
-// entirely when possible. If the 3-hour session window has already lapsed,
-// sign out quietly instead of leaving stale credentials sitting around.
+// Restore a still-valid token across reloads/relaunches — skips any
+// reconnect when possible. The account itself is never signed out here.
+localStorage.removeItem(K_SESSION_STARTED);
 if(userEmail){
-  if(sessionExpired()){
-    clearSession();
-  } else {
-    const storedToken = localStorage.getItem(K_ACCESS_TOKEN);
-    const storedExpiry = Number(localStorage.getItem(K_TOKEN_EXPIRY) || 0);
-    if(storedToken && Date.now() < storedExpiry){
-      accessToken = storedToken;
-      tokenExpiry = storedExpiry;
-    }
+  const storedToken = localStorage.getItem(K_ACCESS_TOKEN);
+  const storedExpiry = Number(localStorage.getItem(K_TOKEN_EXPIRY) || 0);
+  if(storedToken && Date.now() < storedExpiry){
+    accessToken = storedToken;
+    tokenExpiry = storedExpiry;
   }
 }
 
@@ -2555,21 +2545,16 @@ function setSyncStatus(kind, text){
 
 function updateAuthUI(){
   const hasClientId = !!localStorage.getItem(K_CLIENT_ID);
-  const signedIn = !!accessToken && !!userEmail;
-  const needsReconnect = !signedIn && !!userEmail;
+  const signedIn = !!userEmail;
 
   signedOutBlock.style.display = signedIn ? 'none' : 'block';
   signedInBlock.style.display = signedIn ? 'block' : 'none';
   signInBtn.disabled = !hasClientId;
-  signInBtnLabel.textContent = needsReconnect ? 'Reconnect Google Account' : 'Sign in with Google';
+  signInBtnLabel.textContent = 'Sign in with Google';
 
-  if(needsReconnect){
-    reconnectHint.style.display = 'block';
-    reconnectHint.textContent = `Welcome back, ${userEmail} — your Google session isn't live right now. Tap below to reconnect and keep syncing.`;
-    if(setupDetails) setupDetails.open = false;
-  } else {
-    reconnectHint.style.display = 'none';
-  }
+  const live = tokenLive();
+  reconnectBtn.style.display = signedIn && !live ? 'inline-block' : 'none';
+  accountSub.textContent = signedIn && !live ? 'Signed in · sync paused' : 'Signed in';
 
   if(signedIn){
     accountEmail.textContent = userEmail;
@@ -2591,7 +2576,7 @@ function updateAuthUI(){
 
 function refreshSyncBadge(){
   const hasClientId = !!localStorage.getItem(K_CLIENT_ID);
-  const signedIn = !!accessToken && !!userEmail;
+  const signedIn = !!userEmail;
   syncBadge.classList.remove('connected','warn');
   if(!hasClientId){
     setSyncStatus('', 'Not configured — add a Google Client ID above.');
@@ -2600,6 +2585,12 @@ function refreshSyncBadge(){
   if(!signedIn){
     syncBadge.classList.add('warn');
     setSyncStatus('', 'Configured — tap "Sign in with Google" to connect your Sheet.');
+    return;
+  }
+  if(!tokenLive()){
+    syncBadge.classList.add('warn');
+    const waiting = history.filter(h => !h.synced).length;
+    setSyncStatus('', `Signed in · reconnecting to Google${waiting ? ` · ${waiting} waiting to sync` : ''} — your data is safe on this device.`);
     return;
   }
   syncBadge.classList.add('connected');
@@ -2613,19 +2604,20 @@ function initTokenClientIfReady(){
   tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: clientId,
     scope: SCOPES,
-    callback: () => {}
+    callback: () => {},
+    // Fires when the popup is blocked/closed before any token comes back —
+    // without it a blocked silent renewal would just hang forever.
+    error_callback: (err) => { if(pendingTokenFail) pendingTokenFail(new Error((err && err.type) || 'popup_failed')); }
   });
   updateAuthUI();
 
-  if(userEmail && !sessionExpired()){
-    if(!accessToken){
-      // Best-effort: the stored token itself has already expired (app was
-      // closed for over an hour) — try a silent, non-interactive refresh
-      // so no manual tap is needed. Some browsers only allow
-      // requestAccessToken off a real click, in which case this quietly
-      // fails and the "Reconnect" button (still shown by updateAuthUI
-      // above) is the fallback.
-      getValidToken().then(() => { updateAuthUI(); return syncAll(false); }).then(ingestFromSheetQuietly).catch(() => { updateAuthUI(); });
+  if(userEmail){
+    if(!tokenLive()){
+      // The stored token has expired (app was closed for a while) — renew
+      // it silently. Some browsers only allow this off a real tap, in which
+      // case it quietly fails and keepConnectionAlive retries on the next
+      // tap; the account itself stays signed in either way.
+      renewConnection().then(() => syncAll(false)).then(ingestFromSheetQuietly).catch(() => {});
     } else if(!spreadsheetId){
       // The persisted token is still valid, so there's nothing to
       // reconnect — but spreadsheetId itself only ever gets resolved as a
@@ -2655,7 +2647,6 @@ signInBtn.addEventListener('click', () => {
     if(resp.error){ setSyncStatus('err', 'Sign-in failed: ' + resp.error); return; }
     accessToken = resp.access_token;
     tokenExpiry = Date.now() + (resp.expires_in * 1000) - 60000;
-    startSession(); // a fresh interactive sign-in starts a new 3-hour window
     persistToken();
     await afterSignIn();
   };
@@ -2671,16 +2662,33 @@ signOutBtn.addEventListener('click', () => {
   updateAuthUI();
 });
 
-// Enforce the 3-hour cap even if the app is left open continuously through
-// it (no reload to trigger the on-load check above).
-setInterval(() => {
-  if(userEmail && sessionExpired()){
-    clearSession();
-    refreshAfterIdentitySwitch();
-    updateAuthUI();
-    setSyncStatus('', 'Signed out after 3 hours — sign in again to keep syncing.');
-  }
-}, 60 * 1000);
+// Keeps the Google connection alive for as long as the app is open or gets
+// reopened — the account is never signed out by any of this. Renews the
+// ~1hr token shortly before it lapses, when the app comes back to the
+// foreground or the network returns, and (because browsers only allow the
+// renewal popup off a real tap) on the first tap after it has lapsed. Failed
+// attempts back off so a blocked renewal isn't retried every minute.
+let lastRenewFailAt = 0;
+function keepConnectionAlive(viaTap){
+  if(!userEmail || !tokenClient) return;
+  const expiringSoon = !accessToken || Date.now() > tokenExpiry - 5 * 60 * 1000;
+  if(!expiringSoon) return;
+  const wait = viaTap ? 2 * 60 * 1000 : 10 * 60 * 1000;
+  if(lastRenewFailAt && Date.now() - lastRenewFailAt < wait) return;
+  renewConnection(true)
+    .then(() => { lastRenewFailAt = 0; return syncAll(false); })
+    .catch(() => { lastRenewFailAt = Date.now(); });
+}
+setInterval(() => keepConnectionAlive(false), 60 * 1000);
+document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') keepConnectionAlive(false); });
+window.addEventListener('online', () => keepConnectionAlive(false));
+document.addEventListener('click', (e) => { if(!(e.target.closest && e.target.closest('#signOutBtn'))) keepConnectionAlive(true); }, true);
+reconnectBtn.addEventListener('click', () => {
+  lastRenewFailAt = 0;
+  renewConnection().then(() => syncAll(true)).catch(() => {
+    setSyncStatus('err', "Couldn't reconnect to Google yet — check your connection and try again. Your data is safe on this device.");
+  });
+});
 
 unitKgBtn.addEventListener('click', () => {
   localStorage.setItem(K_WEIGHT_UNIT, 'kg'); updateAuthUI(); renderExercises();
@@ -2794,35 +2802,45 @@ async function afterSignIn(){
 // at "reconnect your Google account" instead of a raw error string.
 function isAuthError(err){
   const msg = (err && err.message) || '';
-  return /not configured|access_denied|interaction_required|consent_required|invalid_grant|login_required|token/i.test(msg);
+  return /not configured|access_denied|interaction_required|consent_required|invalid_grant|login_required|popup|timeout|token/i.test(msg);
 }
 
-async function getValidToken(){
-  if(userEmail && sessionExpired()){
-    clearSession();
-    refreshAfterIdentitySwitch();
-    updateAuthUI();
-    throw new Error('login_required');
-  }
-  if(accessToken && Date.now() < tokenExpiry) return accessToken;
-  if(!tokenClient){
-    accessToken = null; persistToken(); updateAuthUI();
-    throw new Error('Not configured');
-  }
-  return new Promise((resolve, reject) => {
+// One renewal at a time: concurrent callers (a sync and a tap, say) share
+// the same in-flight request instead of opening competing popups.
+let renewInFlight = null;
+let pendingTokenFail = null;
+function renewConnection(force){
+  if(!force && tokenLive()) return Promise.resolve(accessToken);
+  if(!tokenClient) return Promise.reject(new Error('Not configured'));
+  if(renewInFlight) return renewInFlight;
+  const attempt = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => fail(new Error('timeout')), 20000);
+    const done = () => { clearTimeout(timer); pendingTokenFail = null; };
+    const fail = (err) => { done(); accessToken = null; persistToken(); updateAuthUI(); reject(err); };
+    pendingTokenFail = fail;
     tokenClient.callback = (resp) => {
-      if(resp.error){
-        accessToken = null; persistToken(); updateAuthUI();
-        return reject(new Error(resp.error));
-      }
+      if(resp.error) return fail(new Error(resp.error));
       accessToken = resp.access_token;
       tokenExpiry = Date.now() + (resp.expires_in * 1000) - 60000;
       persistToken();
+      done();
       updateAuthUI();
       resolve(accessToken);
     };
     tokenClient.requestAccessToken({ prompt: '' });
   });
+  // Cleared only after the attempt settles — GIS can report a blocked popup
+  // synchronously, i.e. before this assignment, so clearing from inside the
+  // executor would leave a failed attempt stuck as "in flight" forever.
+  renewInFlight = attempt;
+  const clear = () => { if(renewInFlight === attempt) renewInFlight = null; };
+  attempt.then(clear, clear);
+  return attempt;
+}
+
+async function getValidToken(){
+  if(tokenLive()) return accessToken;
+  return renewConnection();
 }
 
 async function ensureSpreadsheet(){
@@ -3745,7 +3763,7 @@ async function syncAll(showAlerts){
   } catch(err){
     if(showAlerts){
       setSyncStatus('err', isAuthError(err)
-        ? 'Your Google session expired — tap "Sign in with Google" above to reconnect, then try again.'
+        ? 'Couldn\'t reach Google just now — tap "Reconnect sync" in Settings, then try again. Your data is safe on this device.'
         : 'Sync failed: ' + err.message);
     }
   }
@@ -3763,7 +3781,7 @@ restoreFromSheetBtn.addEventListener('click', async () => {
     refreshSyncBadge();
   } catch(err){
     setSyncStatus('err', isAuthError(err)
-      ? 'Your Google session expired — tap "Sign in with Google" above to reconnect, then try again.'
+      ? 'Couldn\'t reach Google just now — tap "Reconnect sync" in Settings, then try again. Your data is safe on this device.'
       : 'Restore failed: ' + err.message);
   } finally {
     restoreFromSheetBtn.disabled = false;
