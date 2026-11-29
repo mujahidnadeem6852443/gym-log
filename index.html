@@ -204,13 +204,21 @@
   .autocomplete-list{
     display:none; position:absolute; top:100%; left:0; right:0; z-index:20;
     background:var(--panel-2); border:1px solid var(--line); border-radius:8px;
-    margin-top:2px; max-height:180px; overflow-y:auto; box-shadow:0 8px 20px rgba(0,0,0,0.4);
+    margin-top:2px; max-height:240px; box-shadow:0 8px 20px rgba(0,0,0,0.4);
+    overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; touch-action:pan-y;
   }
   .autocomplete-list.open{display:block;}
   .autocomplete-item{
-    padding:10px 12px; font-size:14px; font-weight:600; color:var(--text); cursor:pointer;
+    display:flex; align-items:center; justify-content:space-between; gap:6px;
+    padding:0 2px 0 12px; min-height:42px; font-size:14px; font-weight:600; color:var(--text); cursor:pointer;
     text-transform:none; letter-spacing:normal;
   }
+  .autocomplete-name{flex:1; min-width:0; padding:11px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .autocomplete-del{
+    flex-shrink:0; width:42px; height:42px; padding:0; border:none; background:none;
+    color:var(--muted); font-size:15px; border-radius:8px;
+  }
+  .autocomplete-del:active{color:#ff6b6b; background:var(--panel);}
   .autocomplete-item:active{background:var(--panel);}
   .autocomplete-item + .autocomplete-item{border-top:1px solid var(--line);}
 
