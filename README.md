@@ -82,6 +82,13 @@ attendance, progress or load. If you do train that day after all, the note moves
 to the workout's day note. In your Sheet they're kept in a **Rest Day Notes**
 tab.
 
+**🤒 Sick days.** Tap a rest day (today or earlier) in the Calendar and choose
+**Mark as sick day** — no note needed, though you can add one. The day turns red
+and reads **SICK** in the Calendar, and is tagged **Sick day** in History, where
+searching "sick" finds it. Tap the button again to remove it. Only days without
+a workout can be sick days: if you log a workout on one, the mark is removed.
+The Sheet records it in the **Sick Day** column of the Rest Day Notes tab.
+
 They sync to your Sheet in the date tab, under **Exercise Note** (column L) and
 **Day Note** (column M), and come back when you restore. As with everything else,
 edits made on a second device don't merge.

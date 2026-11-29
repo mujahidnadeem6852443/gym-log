@@ -363,6 +363,14 @@
   .day-detail-title{font-size:13px; font-weight:800; letter-spacing:1px; text-transform:uppercase; color:var(--text);}
   .dd-day-nav{display:flex; gap:6px; flex-shrink:0;}
   .dd-day-nav button{padding:6px 10px; font-size:14px;}
+  .cal-day.rest-day.sick-day{border-color:#ff6b6b; background:rgba(255,107,107,0.14);}
+  .cal-sick{font-size:8px; font-weight:800; letter-spacing:0.5px; line-height:1; color:#ff6b6b; margin-top:2px;}
+  .legend-dot.sick{background:#ff6b6b;}
+  .sick-toggle{
+    display:block; width:100%; margin:4px 0 8px; padding:11px; border-radius:8px; font-size:14px; font-weight:700;
+    background:var(--panel-2); border:1px solid var(--line); color:var(--text);
+  }
+  .sick-toggle.on{border-color:#ff6b6b; background:rgba(255,107,107,0.14);}
   .cal-note{font-size:10px; line-height:1; color:var(--text); margin-top:2px;}
   .dd-rest-note{color:var(--text); font-size:13px; padding:10px 0;}
   .dd-duration{font-family:var(--mono); font-size:12px; color:var(--blue); margin-bottom:10px;}
@@ -516,6 +524,7 @@
     margin-left:6px; background:var(--panel-2); color:var(--text); font-weight:700;
   }
   .sync-tag.synced{color:#5fd88f;}
+  .sync-tag.sick{color:#ff6b6b;}
 
   .history-search{
     width:100%; background:var(--panel); border:1px solid var(--line); border-radius:10px;
@@ -716,6 +725,7 @@
     <div class="cal-legend">
       <span><span class="legend-dot"></span> Workout day</span>
       <span><span class="legend-dot rest"></span> Rest day</span>
+      <span><span class="legend-dot sick"></span> Sick day</span>
     </div>
     <div class="day-detail" id="dayDetail">
       <div class="day-detail-head">
