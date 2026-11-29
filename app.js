@@ -518,8 +518,6 @@ function stopSetTimer(exercises, exIdx, idx){
 // Set still works for it.
 const MAX_REST_MS = 60 * 60 * 1000;
 const MAX_AUTO_SET_MS = 5 * 60 * 1000;
-const K_AUTO_SET_TIME = 'gymlog_auto_set_time';
-function autoSetTimeEnabled(){ return localStorage.getItem(K_AUTO_SET_TIME) !== '0'; }
 
 function newSet(){ return { reps:'', weight:'', addedAt: Date.now() }; }
 
@@ -540,7 +538,6 @@ function autoRestMs(exercises, exIdx, idx){
   return d > 0 && d <= MAX_REST_MS ? d : null;
 }
 function autoSetMs(exercises, exIdx, idx){
-  if(!autoSetTimeEnabled()) return null;
   const set = exercises[exIdx].sets[idx];
   if(set.skipAutoTime || set.setDurationMs || set.timerRunning) return null;
   if(!prevSetInWorkout(exercises, exIdx, idx)) return null;
@@ -719,7 +716,7 @@ function updateRestBanner(){
 // The automatic set-time chip on a set: live while the set is in progress,
 // final once its reps are written, with a ✕ to skip recording it.
 function appendAutoSetChip(tools, exId, exercises, exIdx, idx, set, onMutate, onRerender){
-  if(!autoSetTimeEnabled() || set.skipAutoTime || set.timerRunning || set.setDurationMs) return;
+  if(set.skipAutoTime || set.timerRunning || set.setDurationMs) return;
   if(!prevSetInWorkout(exercises, exIdx, idx)) return;
   const start = setStartMoment(set);
   if(start == null) return;
@@ -1064,13 +1061,6 @@ reviewConfirmBtn.addEventListener('click', () => {
   renderProgress();
   renderAttendance();
   refreshSyncBadge();
-});
-
-const autoSetTimeToggle = document.getElementById('autoSetTimeToggle');
-autoSetTimeToggle.checked = autoSetTimeEnabled();
-autoSetTimeToggle.addEventListener('change', () => {
-  localStorage.setItem(K_AUTO_SET_TIME, autoSetTimeToggle.checked ? '1' : '0');
-  renderExercises();
 });
 
 // Every save (exercises and/or time) lands in a single history record per

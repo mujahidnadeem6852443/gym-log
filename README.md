@@ -117,18 +117,14 @@ under your exercises in between, and the finished rest shows on the next set
 (`Rest 01:00`) and is saved with the workout. It carries across exercises,
 not just within one, and the very first set of a workout has no rest.
 
-**Set time can be automatic too, and is always optional.** From adding a set
-to writing its reps down is shown as `Set 00:35`, live while the set is in
-progress. You stay in control:
-
-- Turn **Auto set time** off above your exercises and set times stop being
-  recorded (rest is always timed).
-- Tap the **✕** next to a set's time to skip it for just that set.
-- The first set of a workout never gets an automatic set time — its row may
-  have been sitting there long before you did the set.
-- For exact timing, **Start Set** / **Stop** still work and take priority:
-  Start marks the true beginning of the set (ending the rest before it), and
-  Stop its true end.
+**Set time is automatic too.** From adding a set to writing its reps down is
+shown as `Set 00:35`, live while the set is in progress, and saved with the
+workout. If you'd rather not record it for a particular set, tap the small
+**✕** next to it. The first set of a workout never gets an automatic set time
+— its row may have been sitting there long before you did the set. For exact
+timing, **Start Set** / **Stop** still work and take priority: Start marks
+the true beginning of the set (ending the rest before it), and Stop its true
+end.
 
 Automatic times ignore the obviously wrong: a rest over an hour, or an
 automatic set time over five minutes (a row added well before you did the

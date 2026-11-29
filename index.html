@@ -506,12 +506,6 @@
 
   /* Automatic rest / set time + final review */
   .timer-note{font-size:11px; color:var(--muted); margin-top:12px; line-height:1.4;}
-  .auto-set-toggle{
-    display:flex; align-items:center; gap:7px; justify-content:center; flex-wrap:wrap;
-    font-size:12px; color:var(--text); margin:-4px 0 12px; cursor:pointer;
-  }
-  .auto-set-toggle em{color:var(--muted); font-style:normal;}
-  .auto-set-toggle input{width:auto; margin:0;}
   .set-timer-auto{color:var(--blue);}
   .set-skip-btn{background:none; border:none; color:#5a5e64; font-size:13px; padding:4px 6px;}
   .rest-banner{
@@ -660,7 +654,6 @@
 <section>
   <div class="section-title">Today's Workout</div>
   <div id="todayLoadSummary" class="today-load-summary"></div>
-  <label class="auto-set-toggle"><input type="checkbox" id="autoSetTimeToggle"> <span>Auto set time</span> <em>· rest is always timed</em></label>
   <div id="exerciseList"></div>
   <div class="rest-banner" id="restBanner" style="display:none;"><span id="restBannerTime"></span><span class="rest-banner-hint"> · ends when you add your next set or exercise</span></div>
   <button class="add-exercise-btn" id="addExerciseBtn">+ Add Exercise</button>
