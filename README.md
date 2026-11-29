@@ -420,18 +420,25 @@ A few things worth knowing:
 
 ### 🔒 Staying Signed In
 
-Signing in with Google stays signed in across reloads and closing/reopening
-the app — no repeated "Reconnect" taps just from putting your phone down
-mid-workout.
+Once you sign in with Google, you **stay signed in until you tap Sign out
+yourself** — there's no timeout. Reloading, closing and reopening the app,
+or leaving it for days doesn't sign you out.
 
-- Your session lasts **up to 3 hours** from when you sign in — long enough
-  to cover a full workout — after which Gym Log automatically signs you
-  out and you'll need to sign in again.
-- Behind the scenes, the access token itself is reused across reloads
-  while it's still valid (usually under an hour), and Gym Log attempts a
-  silent, no-popup refresh past that — falling back to a manual
-  "Reconnect Google Account" tap only if your browser blocks the silent
-  attempt.
+Google only hands a browser-only app like this a short-lived (about an
+hour) access token — there's no way around that without a backend server —
+so what Gym Log keeps alive in the background is the *connection*, never
+your signed-in status:
+
+- It quietly renews the connection shortly before it lapses, when you come
+  back to the app, when your network returns, and on your first tap after
+  it has lapsed (browsers only allow Google's renewal popup off a real tap).
+- If a renewal is blocked, you're **still signed in**: Settings shows
+  "Signed in · sync paused" with a one-tap **Reconnect sync** button, the
+  sync status says it's reconnecting, and everything you log is saved on
+  this device and synced as soon as the connection is back. Failed attempts
+  back off, so it isn't retried every minute.
+- Your data is never at risk from any of this — it's on this device first,
+  and the Sheet catches up afterward.
 
 ---
 

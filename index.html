@@ -573,7 +573,6 @@
       <div class="settings-hint">Create a free OAuth Client ID in Google Cloud Console and paste it here — see README.md for exact steps. A Client ID is a public app identifier, not a secret or a password, and is safe to store on this device.</div>
     </details>
 
-    <div class="settings-hint" id="reconnectHint" style="display:none;"></div>
     <button class="gsi-btn" id="signInBtn" disabled>
       <svg viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
         <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.874 2.684-6.615z"/>
@@ -591,10 +590,11 @@
       <img class="account-avatar" id="accountAvatar" alt="">
       <div class="account-info">
         <div class="account-email" id="accountEmail"></div>
-        <div class="account-sub">Signed in</div>
+        <div class="account-sub" id="accountSub">Signed in</div>
       </div>
       <button class="btn-ghost" id="signOutBtn">Sign out</button>
     </div>
+    <button class="btn-ghost" id="reconnectBtn" type="button" style="display:none; width:100%; margin-top:8px;">Reconnect sync</button>
     <a class="sheet-link" id="sheetLink" href="#" target="_blank" rel="noopener">Open Google Sheet ↗</a>
     <hr class="settings-divider">
     <label>Weight unit</label>
