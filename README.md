@@ -63,6 +63,21 @@ next to each day in **Workout History** and in the **Calendar**'s day-detail
 view, so "how much did I lift today" is answered consistently everywhere a
 day's workout is shown.
 
+### 📝 Notes
+
+Always optional. Tap **+ Add note** on an exercise ("use the narrow grip"), or
+**+ Add note for today** for the day as a whole ("slept badly"). Nothing changes
+if you never use them.
+
+Notes show in the final check, History and the Calendar day view, can be added or
+changed later with **Edit**, and History search finds them. If you already saved
+today's workout, you can add a day note and save again without logging new sets.
+A day with no workout can't have a note.
+
+They sync to your Sheet in the date tab, under **Exercise Note** (column L) and
+**Day Note** (column M), and come back when you restore. As with everything else,
+edits made on a second device don't merge.
+
 ### ⤵ Drop Sets
 
 Any set can be marked as a drop set — you finish it, drop the weight, and

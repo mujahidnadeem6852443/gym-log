@@ -156,6 +156,57 @@ function switchActiveIdentity(newIdentity){
 // Strip any HTML-ish characters from free-text before it goes into the sheet or DOM.
 function sanitizeText(str){ return String(str == null ? '' : str).replace(/[<>]/g, '').slice(0, 200); }
 
+// ---------- Notes (always optional) ----------
+// One per exercise (`exercise.note`) and one for the whole day (`entry.note`).
+// Only ever rendered with textContent, so any character is safe to keep.
+const EXERCISE_NOTE_MAX = 500;
+const DAY_NOTE_MAX = 2000;
+function cleanNote(text, max = EXERCISE_NOTE_MAX){ return String(text == null ? '' : text).replace(/\r/g, '').trim().slice(0, max); }
+// Combines two notes without repeating one that is already there.
+function joinNotes(a, b){
+  if(!b) return a || '';
+  if(!a) return b;
+  return ('\n' + a + '\n').includes('\n' + b + '\n') ? a : a + '\n' + b;
+}
+// A note on an exercise with no logged sets would be dropped along with it,
+// so it moves to the day's note instead.
+function orphanNotes(exercises){
+  return exercises
+    .filter(ex => cleanNote(ex.note) && !ex.sets.some(s => s.reps !== '' || s.weight !== ''))
+    .map(ex => `${(ex.name || '').trim() || 'Exercise'}: ${cleanNote(ex.note)}`)
+    .join('\n');
+}
+const openNoteFields = new WeakSet(); // opened but still empty — stays open across re-renders
+// A quiet "+ Add note" link that turns into a text box only when wanted.
+function createNoteField(target, { addLabel, placeholder, max, onInput }){
+  const wrap = document.createElement('div');
+  wrap.className = 'note-field';
+  function showInput(){
+    const input = document.createElement('textarea');
+    input.className = 'note-input';
+    input.rows = 2; input.maxLength = max;
+    input.placeholder = placeholder;
+    input.setAttribute('aria-label', placeholder);
+    input.value = target.note || '';
+    input.addEventListener('input', () => { target.note = input.value; onInput(); });
+    wrap.innerHTML = '';
+    wrap.appendChild(input);
+    return input;
+  }
+  if(target.note || openNoteFields.has(target)){ showInput(); return wrap; }
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'note-add-btn'; btn.textContent = addLabel;
+  btn.addEventListener('click', () => { openNoteFields.add(target); showInput().focus(); });
+  wrap.appendChild(btn);
+  return wrap;
+}
+function noteBlock(text, label){
+  const el = document.createElement('div');
+  el.className = 'note-text';
+  el.textContent = (label ? label + ': ' : '') + text;
+  return el;
+}
+
 // ---------- Timer ----------
 const timerDisplay = document.getElementById('timerDisplay');
 const timerToggleBtn = document.getElementById('timerToggleBtn');
@@ -373,6 +424,7 @@ function renderExerciseBlock(ex, classes){
     summary.textContent = `Set time: ${fmtShort(timing.setTimeMs)} · Rest time: ${fmtShort(timing.restTimeMs)}`;
     block.appendChild(summary);
   }
+  if(ex.note) block.appendChild(noteBlock(ex.note, 'Note'));
   return block;
 }
 
@@ -506,6 +558,7 @@ const exerciseList = document.getElementById('exerciseList');
 const addExerciseBtn = document.getElementById('addExerciseBtn');
 const saveWorkoutBtn = document.getElementById('saveWorkoutBtn');
 const todayLoadSummary = document.getElementById('todayLoadSummary');
+const dayNoteSlot = document.getElementById('dayNoteSlot');
 
 // Today's running load — the same reps×weight-summed-across-sets math as
 // Weekly/Monthly/Yearly Attendance, just scoped to today: whatever's
@@ -753,6 +806,7 @@ function buildDraftForSave(){
     name: sanitizeText(ex.name || 'Unnamed exercise').trim() || 'Unnamed exercise',
     muscle: ex.muscle || '',
     bodyweight: !!ex.bodyweight,
+    ...(cleanNote(ex.note) ? { note: cleanNote(ex.note) } : {}),
     sets: ex.sets
       .map((s, idx) => ({ s, idx }))
       .filter(({ s }) => s.reps !== '' || s.weight !== '')
@@ -767,6 +821,15 @@ function buildDraftForSave(){
         return clean;
       })
   })).filter(ex => ex.sets.length > 0);
+}
+function buildDayNote(){
+  return joinNotes(cleanNote(current.note, DAY_NOTE_MAX), orphanNotes(current.exercises));
+}
+// A note with no new sets can still be added to a workout already saved today.
+function canSaveDraft(exercises, note){
+  if(exercises.length) return true;
+  const todayKey = dateKey(new Date());
+  return !!note && history.some(h => dateKey(new Date(h.date)) === todayKey && h.exercises.length);
 }
 
 // Normalizes one set for saving: numbers instead of input strings, drops
@@ -1096,9 +1159,13 @@ function renderExercises(focusId){
       card.appendChild(summary);
     }
 
+    card.appendChild(createNoteField(ex, { addLabel: '+ Add note', placeholder: 'Note for this exercise (optional)', max: EXERCISE_NOTE_MAX, onInput: saveCurrent }));
+
     exerciseList.appendChild(card);
     if(focusId === ex.id) nameInput.focus();
   });
+  dayNoteSlot.innerHTML = '';
+  dayNoteSlot.appendChild(createNoteField(current, { addLabel: '+ Add note for today', placeholder: "Today's note (optional)", max: DAY_NOTE_MAX, onInput: saveCurrent }));
   updateRestBanner();
   renderTodayLoadSummary();
 }
@@ -1117,13 +1184,15 @@ const reviewBody = document.getElementById('reviewBody');
 const reviewModifyBtn = document.getElementById('reviewModifyBtn');
 const reviewConfirmBtn = document.getElementById('reviewConfirmBtn');
 
-function openWorkoutReview(clean){
+function openWorkoutReview(clean, dayNote){
   const unit = getWeightUnit();
   const sets = clean.reduce((n, ex) => n + ex.sets.length, 0);
   const load = clean.reduce((sum, ex) => sum + computeSetVolume(ex.sets, ex.bodyweight), 0);
   const elapsed = currentElapsed();
   const lines = [
-    `${clean.length} exercise${clean.length === 1 ? '' : 's'} · ${sets} set${sets === 1 ? '' : 's'}` + (load > 0 ? ` · ${formatCompactLoad(load)} ${unit} load` : ''),
+    clean.length
+      ? `${clean.length} exercise${clean.length === 1 ? '' : 's'} · ${sets} set${sets === 1 ? '' : 's'}` + (load > 0 ? ` · ${formatCompactLoad(load)} ${unit} load` : '')
+      : "Adds a note to today's saved workout",
     elapsed > 0 ? `Session time ${fmt(elapsed)} — stops and is saved with this workout` : 'Stopwatch not started — no session time will be saved'
   ];
   reviewMeta.innerHTML = '';
@@ -1139,6 +1208,7 @@ function openWorkoutReview(clean){
 
   reviewBody.innerHTML = '';
   clean.forEach(ex => reviewBody.appendChild(renderExerciseBlock(ex, { block:'hist-exercise', name:'hist-exercise-name', line:'hist-set-line' })));
+  if(dayNote) reviewBody.appendChild(noteBlock(dayNote, "Today's note"));
 
   reviewOverlay.classList.add('open');
   reviewConfirmBtn.disabled = false;
@@ -1148,8 +1218,12 @@ function closeWorkoutReview(){ reviewOverlay.classList.remove('open'); }
 
 saveWorkoutBtn.addEventListener('click', () => {
   const clean = buildDraftForSave();
-  if(clean.length === 0){ alert('Log at least one set before saving.'); return; }
-  openWorkoutReview(clean);
+  const dayNote = buildDayNote();
+  if(!canSaveDraft(clean, dayNote)){
+    alert(dayNote ? 'Log at least one set before saving. Your note is kept.' : 'Log at least one set before saving.');
+    return;
+  }
+  openWorkoutReview(clean, dayNote);
 });
 reviewModifyBtn.addEventListener('click', () => {
   closeWorkoutReview();
@@ -1161,7 +1235,8 @@ document.addEventListener('keydown', (e) => { if(e.key === 'Escape' && reviewOve
 reviewConfirmBtn.addEventListener('click', () => {
   reviewConfirmBtn.disabled = true; // no double-saves
   const cleanExercises = buildDraftForSave();
-  if(cleanExercises.length === 0){ closeWorkoutReview(); return; }
+  const dayNote = buildDayNote();
+  if(!canSaveDraft(cleanExercises, dayNote)){ closeWorkoutReview(); return; }
 
   cleanExercises.forEach(ex => rememberExercise(ex.name, ex.muscle, ex.bodyweight));
 
@@ -1170,7 +1245,7 @@ reviewConfirmBtn.addEventListener('click', () => {
   timer = { running:false, elapsedMs:0, startedAt:null };
   saveTimer(); renderTimer();
 
-  commitToTodayEntry(cleanExercises, elapsed);
+  commitToTodayEntry(cleanExercises, elapsed, dayNote);
 
   current = { exercises: [] };
   saveCurrent();
@@ -1190,13 +1265,14 @@ reviewConfirmBtn.addEventListener('click', () => {
 // thing is re-synced (delete-old-rows + re-append) so the Sheet ends up
 // with exactly one consistent block for the day rather than duplicates.
 // If today has no entry yet, a fresh one is created and queued normally.
-function commitToTodayEntry(newExercises, elapsedMs){
+function commitToTodayEntry(newExercises, elapsedMs, note){
   const todayKey = dateKey(new Date());
   const existing = history.find(h => dateKey(new Date(h.date)) === todayKey);
 
   if(existing){
     const mergedExercises = existing.exercises.concat(newExercises);
     existing.durationMs = (existing.durationMs || 0) + (elapsedMs || 0);
+    if(note) existing.note = joinNotes(existing.note, note);
     saveEditedEntry(existing, mergedExercises); // saved to disk synchronously; Sheet sync runs in background
   } else {
     const id = uid();
@@ -1206,7 +1282,8 @@ function commitToTodayEntry(newExercises, elapsedMs){
       date: new Date().toISOString(),
       durationMs: elapsedMs || 0,
       exercises: newExercises,
-      synced: false
+      synced: false,
+      ...(note ? { note } : {})
     };
     history.unshift(entry);
     saveHistory();
@@ -1231,7 +1308,8 @@ function formatDate(iso){
 }
 
 function matchesHistoryQuery(entry, query){
-  if(entry.exercises.some(ex => ex.name.toLowerCase().includes(query))) return true;
+  if(entry.exercises.some(ex => ex.name.toLowerCase().includes(query) || (ex.note || '').toLowerCase().includes(query))) return true;
+  if((entry.note || '').toLowerCase().includes(query)) return true;
   return formatDate(entry.date).toLowerCase().includes(query);
 }
 
@@ -1301,7 +1379,7 @@ function renderHistory(){
     head.innerHTML = `
       <div>
         <div class="history-date">${formatDate(entry.date)}<span class="sync-tag ${entry.synced?'synced':''}">${entry.synced?'Synced':'Pending'}</span></div>
-        <div class="history-meta">${entry.exercises.length} exercise${entry.exercises.length===1?'':'s'} · ${setCount} set${setCount===1?'':'s'} · ${fmt(entry.durationMs||0)} · ${formatCompactLoad(totalLoadForEntry(entry))} ${getWeightUnit()} load</div>
+        <div class="history-meta">${entry.exercises.length} exercise${entry.exercises.length===1?'':'s'} · ${setCount} set${setCount===1?'':'s'} · ${fmt(entry.durationMs||0)} · ${formatCompactLoad(totalLoadForEntry(entry))} ${getWeightUnit()} load${entry.note || entry.exercises.some(e => e.note) ? ' · has note' : ''}</div>
       </div>
       <div class="history-chevron">▾</div>
     `;
@@ -1317,6 +1395,7 @@ function renderHistory(){
       entry.exercises.forEach(ex => {
         body.appendChild(renderExerciseBlock(ex, { block:'hist-exercise', name:'hist-exercise-name', line:'hist-set-line' }));
       });
+      if(entry.note) body.appendChild(noteBlock(entry.note, 'Day note'));
 
       const actions = document.createElement('div');
       actions.className = 'hist-actions';
@@ -1365,7 +1444,8 @@ historySearch.addEventListener('input', () => renderHistory());
 // ones (reusing the exact same functions the delete feature already uses).
 function renderEditForm(container, entry){
   if(!editDraft || editDraft.id !== entry.id){
-    editDraft = { id: entry.id, baseCount: entry.exercises.length, exercises: JSON.parse(JSON.stringify(entry.exercises)) };
+    editDraft = { id: entry.id, baseCount: entry.exercises.length, exercises: JSON.parse(JSON.stringify(entry.exercises)),
+      note: entry.note || '', baseNote: entry.note || '' };
   }
   const draft = editDraft.exercises;
 
@@ -1451,6 +1531,8 @@ function renderEditForm(container, entry){
         card.appendChild(summary);
       }
 
+      card.appendChild(createNoteField(ex, { addLabel: '+ Add note', placeholder: 'Note for this exercise (optional)', max: EXERCISE_NOTE_MAX, onInput: () => {} }));
+
       exList.appendChild(card);
     });
   }
@@ -1460,6 +1542,8 @@ function renderEditForm(container, entry){
   addExBtn.className = 'add-exercise-btn'; addExBtn.textContent = '+ Add Exercise';
   addExBtn.addEventListener('click', () => { draft.push({ id: uid(), name:'', muscle:'', sets:[{reps:'', weight:''}] }); renderDraftExercises(); });
   wrap.appendChild(addExBtn);
+
+  wrap.appendChild(createNoteField(editDraft, { addLabel: '+ Add note for this day', placeholder: 'Note for this day (optional)', max: DAY_NOTE_MAX, onInput: () => {} }));
 
   const actionsRow = document.createElement('div');
   actionsRow.className = 'edit-actions';
@@ -1472,6 +1556,7 @@ function renderEditForm(container, entry){
         name: sanitizeText(ex.name || 'Unnamed exercise').trim() || 'Unnamed exercise',
         muscle: ex.muscle || '',
         bodyweight: !!ex.bodyweight,
+        ...(cleanNote(ex.note) ? { note: cleanNote(ex.note) } : {}),
         sets: cleanSetsForSave(ex.sets)
       }))
       .filter(ex => ex.sets.length > 0);
@@ -1480,6 +1565,10 @@ function renderEditForm(container, entry){
     // Anything appended to this day while the form was open (a workout saved or
     // imported meanwhile) is kept, not overwritten by the older draft.
     const addedMeanwhile = entry.exercises.slice(editDraft ? editDraft.baseCount : entry.exercises.length);
+    const baseNote = editDraft.baseNote;
+    const noteAddedMeanwhile = (entry.note || '').startsWith(baseNote) ? (entry.note || '').slice(baseNote.length).trim() : '';
+    const dayNote = joinNotes(joinNotes(cleanNote(editDraft.note, DAY_NOTE_MAX), orphanNotes(draft)), noteAddedMeanwhile);
+    if(dayNote) entry.note = dayNote; else delete entry.note;
     editingEntryId = null; editDraft = null;
     saveEditedEntry(entry, cleaned.concat(addedMeanwhile));
     renderHistory();
@@ -1643,6 +1732,7 @@ function mergeHistoryByDay(entries){
       const base = byDay.get(key);
       base.exercises = base.exercises.concat(entry.exercises);
       base.durationMs = (base.durationMs || 0) + (entry.durationMs || 0);
+      if(entry.note) base.note = joinNotes(base.note, entry.note);
       base.mergedIds = base.mergedIds.concat(entry.mergedIds);
       base.synced = false;
     } else {
@@ -1758,6 +1848,7 @@ function showDayDetail(key){
       entry.exercises.forEach(ex => {
         dayDetailBody.appendChild(renderExerciseBlock(ex, { block:'dd-exercise', name:'dd-exercise-name', line:'dd-set-line' }));
       });
+      if(entry.note) dayDetailBody.appendChild(noteBlock(entry.note, 'Day note'));
     });
   }
 
@@ -3416,7 +3507,13 @@ function exerciseRowsForEntry(entry){
       const reps = cell('reps'), weight = cell('weight');
       const setTime = s.setDurationMs ? fmtShort(s.setDurationMs) : '-';
       const restTime = s.restBeforeMs != null ? fmtShort(s.restBeforeMs) : '-';
-      rows.push([ex.name, i + 1, reps, weight, setTime, restTime, ex.muscle || '', ex.bodyweight ? 'Bodyweight' : '']);
+      const row = [ex.name, i + 1, reps, weight, setTime, restTime, ex.muscle || '', ex.bodyweight ? 'Bodyweight' : ''];
+      const exerciseNote = i === 0 ? (ex.note || '') : '';
+      const dayNote = rows.length === 0 ? (entry.note || '') : '';
+      // I–K stay untouched: the empty column I keeps the table apart from
+      // Duration (J), and notes sit past it in L and M.
+      if(exerciseNote || dayNote) row.push(null, null, null, exerciseNote, dayNote);
+      rows.push(row);
     });
   });
   return rows;
@@ -3664,7 +3761,7 @@ async function tagRowsWithWorkoutId(token, sheetId, updatedRange, workoutId){
 // Written unconditionally (even to "00:00:00") every sync so it always
 // reflects entry.durationMs, including for a duration-only save with no
 // exercises yet.
-async function writeDurationCell(token, title, durationMs){
+async function writeDurationCell(token, title, durationMs, hasNotes){
   const res = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
@@ -3672,7 +3769,8 @@ async function writeDurationCell(token, title, durationMs){
       valueInputOption:'RAW',
       data:[
         { range:`'${title}'!J1`, values:[['Duration']] },
-        { range:`'${title}'!J2`, values:[[fmt(durationMs || 0)]] }
+        { range:`'${title}'!J2`, values:[[fmt(durationMs || 0)]] },
+        ...(hasNotes ? [{ range:`'${title}'!L1:M1`, values:[['Exercise Note', 'Day Note']] }] : [])
       ]
     })
   });
@@ -3683,10 +3781,11 @@ async function syncEntry(token, entry){
   const title = sheetTitleForDate(entry.date);
   const sheetId = await ensureDateSheet(token, title);
 
-  await writeDurationCell(token, title, entry.durationMs);
-
   const exerciseRows = exerciseRowsForEntry(entry);
-  if(exerciseRows.length === 0) return; // duration-only save, nothing else to write
+  if(exerciseRows.length === 0){ // duration-only save, nothing else to write
+    await writeDurationCell(token, title, entry.durationMs);
+    return;
+  }
 
   // If this tab already has rows from an earlier workout logged the same day,
   // add a small time-stamped separator so the two sessions don't blend together.
@@ -3720,6 +3819,9 @@ async function syncEntry(token, entry){
     await removeAppendedRows(token, sheetId, updatedRange).catch(() => {});
     throw err;
   }
+
+  // Written after the rows: inserting rows would otherwise push J2 down.
+  await writeDurationCell(token, title, entry.durationMs, exerciseRows.some(r => r.length > 8));
 }
 
 async function removeAppendedRows(token, sheetId, updatedRange){
@@ -3872,6 +3974,7 @@ function exercisesFromNewFormatRows(rows){
     const setNum = Number(r[1]) || 1;
     if(setNum === 1 || !currentEx){
       currentEx = { name: r[0], muscle: r[6] || '', bodyweight: r[7] === 'Bodyweight', sets: [] };
+      if(cleanNote(r[11])) currentEx.note = cleanNote(r[11]);
       exercises.push(currentEx);
     }
     const repStages = (r[2] || '').split('/');
@@ -4054,6 +4157,7 @@ async function restoreFromSheetLocked(){
       }
 
       const exercises = isNewFormat ? exercisesFromNewFormatRows(rows) : exercisesFromOldFormatRows(rows);
+      const dayNote = isNewFormat ? rows.reduce((note, r) => joinNotes(note, cleanNote(r[12], DAY_NOTE_MAX)), '') : '';
 
       if(existingIds.has(g.workoutId)){
         // Already here — but a workout logged before muscle groups existed
@@ -4076,7 +4180,7 @@ async function restoreFromSheetLocked(){
       const entryDate = new Date(dateParts.year, dateParts.month, dateParts.day, hh, mm);
       const durationMs = durationAssigned ? 0 : tabDurationMs;
       durationAssigned = true;
-      restored.push({ id: g.workoutId, mergedIds: [g.workoutId], date: entryDate.toISOString(), durationMs, exercises, synced: true, tabDurationMs });
+      restored.push({ id: g.workoutId, mergedIds: [g.workoutId], date: entryDate.toISOString(), durationMs, exercises, synced: true, tabDurationMs, ...(dayNote ? { note: dayNote } : {}) });
       existingIds.add(g.workoutId);
     });
   });
@@ -4128,9 +4232,16 @@ function dropAlreadyPresent(restored){
     const counts = available.get(day);
     entry.exercises = entry.exercises.filter(ex => {
       const k = exerciseSignature(ex);
-      if(counts.get(k) > 0){ counts.set(k, counts.get(k) - 1); return false; }
+      if(counts.get(k) > 0){
+        counts.set(k, counts.get(k) - 1);
+        // Same exercise already here — keep a note only the Sheet has.
+        const same = ex.note && local.exercises.find(le => !le.note && exerciseSignature(le) === k);
+        if(same) same.note = ex.note;
+        return false;
+      }
       return true;
     });
+    if(entry.note) local.note = joinNotes(local.note, entry.note);
     // The Sheet's duration is the day's total, so take the larger — don't add.
     local.durationMs = Math.max(local.durationMs || 0, dayDuration);
     entry.durationMs = 0;

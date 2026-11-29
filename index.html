@@ -254,6 +254,18 @@
     width:100%; margin-top:4px; background:var(--panel-2); color:var(--accent);
     border:1px dashed var(--accent-dim); font-size:20px; font-weight:800; padding:9px; border-radius:8px;
   }
+  /* Optional notes */
+  .note-field{margin-top:8px;}
+  .note-add-btn{background:none; border:none; color:var(--muted); font-size:13px; font-weight:700; padding:6px 2px;}
+  .note-input{
+    display:block; width:100%; background:var(--panel-2); border:1px solid var(--line); border-radius:8px;
+    color:var(--text); font-family:inherit; font-size:16px; line-height:1.4; padding:9px 10px; resize:vertical; outline:none;
+  }
+  .note-input:focus{border-color:var(--blue);}
+  .note-text{
+    font-size:13px; line-height:1.45; color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere;
+    border-left:2px solid var(--line); padding-left:8px; margin:6px 0;
+  }
   .add-exercise-btn{width:100%; padding:15px; font-size:15px; background:var(--panel); border:1px dashed var(--line); color:var(--text);}
 
   /* Bodyweight toggle */
@@ -687,6 +699,7 @@
   <div id="exerciseList"></div>
   <div class="rest-banner" id="restBanner" style="display:none;"><span id="restBannerTime"></span><span class="rest-banner-hint"> · ends when you add your next set or exercise</span></div>
   <button class="add-exercise-btn" id="addExerciseBtn">+ Add Exercise</button>
+  <div id="dayNoteSlot"></div>
   <button class="save-workout-btn btn-stop" id="saveWorkoutBtn">Save Workout</button>
 </section>
 
@@ -787,7 +800,7 @@
 
 <section>
   <div class="section-title">History</div>
-  <input type="search" class="history-search" id="historySearch" placeholder="Search exercises or dates…" autocomplete="off">
+  <input type="search" class="history-search" id="historySearch" placeholder="Search exercises, dates or notes…" autocomplete="off">
   <div class="period-nav" id="historyPeriodNav">
     <button class="period-nav-btn" id="historyPeriodPrev" type="button" aria-label="Previous week">‹</button>
     <span class="period-nav-label" id="historyPeriodLabel"></span>
