@@ -572,6 +572,9 @@
   }
   .bw-date-input:focus, .bw-weight-input:focus{ border-color:var(--blue); }
   .bw-trend-value{ color:var(--text); }
+  .bw-del-btn{background:none; border:none; color:var(--muted); font-size:13px; padding:4px 8px; flex-shrink:0;}
+  .bw-del-btn:active{color:#ff6b6b;}
+  .unit-block{margin-top:14px;}
 
   /* Undo-delete toast */
   .toast{
@@ -649,16 +652,19 @@
     <button class="btn-ghost" id="reconnectBtn" type="button" style="display:none; width:100%; margin-top:8px;">Reconnect sync</button>
     <a class="sheet-link" id="sheetLink" href="#" target="_blank" rel="noopener">Open Google Sheet ↗</a>
     <hr class="settings-divider">
-    <label>Weight unit</label>
-    <div class="unit-toggle">
-      <button id="unitKgBtn">KG</button>
-      <button id="unitLbBtn">LB</button>
-    </div>
     <div class="settings-row">
       <button class="btn-ghost" id="sheetSyncNow">Sync Now</button>
       <button class="btn-ghost" id="restoreFromSheetBtn">Restore from Sheet</button>
     </div>
     <div class="settings-hint">Use Restore if this is a new phone, or you lost local data — it rebuilds your workout history from what's already in the Sheet, including session duration, drop sets, bodyweight exercises, and per-set timing.</div>
+  </div>
+
+  <div class="unit-block">
+    <label>Weight unit</label>
+    <div class="unit-toggle">
+      <button id="unitKgBtn">KG</button>
+      <button id="unitLbBtn">LB</button>
+    </div>
   </div>
 
   <div class="sync-status" id="syncStatus"><span class="sync-badge" id="syncBadge"></span><span id="syncStatusText">Not configured</span></div>

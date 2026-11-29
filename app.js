@@ -14,6 +14,8 @@ const K_PENDING_DELETES = 'gymlog_pending_deletes';
 const K_EXERCISE_DICT = 'gymlog_exercise_dict';
 const K_ACTIVE_IDENTITY = 'gymlog_active_identity';
 const K_BODYWEIGHT_LOG = 'gymlog_bodyweight_log';
+const K_DELETED_IDS = 'gymlog_deleted_ids';   // workouts the user deleted — never restore these
+const K_BW_DELETED = 'gymlog_bw_deleted';     // body-weight dates the user deleted
 const LOCAL_IDENTITY = '__local__'; // signed-out / never-signed-in device data
 function sheetIdKey(email){ return 'gymlog_sheet_id_' + email; }
 function identityBackupKey(identity){ return 'gymlog_identity_backup_' + identity; }
@@ -32,6 +34,11 @@ function loadCurrent(){ try{ const r=localStorage.getItem(K_CURRENT); if(r) retu
 function saveCurrent(){ localStorage.setItem(K_CURRENT, JSON.stringify(current)); }
 function loadHistory(){ try{ const r=localStorage.getItem(K_HISTORY); if(r) return JSON.parse(r); }catch(e){} return []; }
 function saveHistory(){ localStorage.setItem(K_HISTORY, JSON.stringify(history)); }
+function loadList(key){ try{ const r = localStorage.getItem(key); if(r) return JSON.parse(r); }catch(e){} return []; }
+function saveList(key, list){ localStorage.setItem(key, JSON.stringify(list.slice(-2000))); }
+// An entry is dirty until the exact version now on this device has reached the
+// Sheet; `rev` lets an upload notice that the entry changed while it ran.
+function markDirty(entry){ entry.rev = (entry.rev || 0) + 1; entry.synced = false; }
 function loadTimer(){ try{ const r=localStorage.getItem(K_TIMER); if(r) return JSON.parse(r); }catch(e){} return { running:false, elapsedMs:0, startedAt:null }; }
 function saveTimer(){ localStorage.setItem(K_TIMER, JSON.stringify(timer)); }
 function loadPendingDeletes(){ try{ const r=localStorage.getItem(K_PENDING_DELETES); if(r) return JSON.parse(r); }catch(e){} return []; }
@@ -72,7 +79,8 @@ function getDisplayName(){ return (localStorage.getItem(K_DISPLAY_NAME) || '').t
 function getActiveIdentity(){ return localStorage.getItem(K_ACTIVE_IDENTITY) || LOCAL_IDENTITY; }
 
 function archiveActiveIdentityData(identity){
-  const blob = { history, current, pendingDeletes: loadPendingDeletes(), displayName: getDisplayName() };
+  const blob = { history, current, pendingDeletes: loadPendingDeletes(), displayName: getDisplayName(),
+    bodyweightLog, deletedIds: loadList(K_DELETED_IDS), bwDeleted: loadList(K_BW_DELETED) };
   localStorage.setItem(identityBackupKey(identity), JSON.stringify(blob));
 }
 
@@ -116,6 +124,10 @@ function switchActiveIdentity(newIdentity){
       history = (backup.history || []).concat(unclaimed);
       savePendingDeletes(loadPendingDeletes().concat(backup.pendingDeletes || []));
       if(!getDisplayName() && backup.displayName) localStorage.setItem(K_DISPLAY_NAME, backup.displayName);
+      const haveDates = new Set(bodyweightLog.map(e => dateKey(new Date(e.date))));
+      bodyweightLog = bodyweightLog.concat((backup.bodyweightLog || []).filter(e => !haveDates.has(dateKey(new Date(e.date)))));
+      saveList(K_DELETED_IDS, loadList(K_DELETED_IDS).concat(backup.deletedIds || []));
+      saveList(K_BW_DELETED, loadList(K_BW_DELETED).concat(backup.bwDeleted || []));
       // current (the in-progress draft) deliberately keeps whatever's
       // active locally right now rather than being overwritten by a
       // possibly-stale draft from that account's last session elsewhere.
@@ -129,8 +141,12 @@ function switchActiveIdentity(newIdentity){
     current = (backup && backup.current) || { exercises: [] };
     savePendingDeletes((backup && backup.pendingDeletes) || []);
     localStorage.setItem(K_DISPLAY_NAME, (backup && backup.displayName) || '');
+    bodyweightLog = (backup && backup.bodyweightLog) || [];
+    saveList(K_DELETED_IDS, (backup && backup.deletedIds) || []);
+    saveList(K_BW_DELETED, (backup && backup.bwDeleted) || []);
   }
 
+  saveBodyweightLog();
   saveHistory();
   saveCurrent();
   localStorage.setItem(K_ACTIVE_IDENTITY, newIdentity);
@@ -297,8 +313,9 @@ function getLastPerformance(exerciseName){
   const key = exerciseName.trim().toLowerCase();
   if(!key) return null;
   for(const entry of history){
-    const match = entry.exercises.find(ex => ex.name.trim().toLowerCase() === key);
-    if(match) return { date: entry.date, sets: match.sets };
+    // A day can hold the same exercise more than once (two saves) — show them all.
+    const matches = entry.exercises.filter(ex => ex.name.trim().toLowerCase() === key);
+    if(matches.length) return { date: entry.date, sets: matches.flatMap(m => m.sets) };
   }
   return null;
 }
@@ -373,11 +390,12 @@ function closeConfirm(result){
   const resolve = confirmResolve; confirmResolve = null;
   if(resolve) resolve(result);
 }
-function confirmDialog({ title, message, confirmLabel = 'Remove', cancelLabel = 'Cancel' }){
+function confirmDialog({ title, message, confirmLabel = 'Remove', cancelLabel = 'Cancel', danger = true }){
   if(confirmResolve) closeConfirm(false);
   confirmTitle.textContent = title;
   confirmMessage.textContent = message;
   confirmOkBtn.textContent = confirmLabel;
+  confirmOkBtn.className = danger ? 'confirm-danger' : 'btn-stop';
   confirmCancelBtn.textContent = cancelLabel;
   confirmOverlay.classList.add('open');
   confirmCancelBtn.focus(); // the safe choice is the default one
@@ -521,6 +539,7 @@ function removeSet(exId, idx){
   ex.sets.splice(idx,1);
   if(ex.sets.length === 0) ex.sets.push(newSet());
   saveCurrent(); renderExercises();
+  cancelAutoStopwatchIfNothingLogged();
 }
 
 // ---------- Drop sets ----------
@@ -830,6 +849,15 @@ function appendAutoSetChip(tools, exId, exercises, exIdx, idx, set, onMutate, on
 function removeExercise(exId){
   current.exercises = current.exercises.filter(e => e.id !== exId);
   saveCurrent(); renderExercises();
+  cancelAutoStopwatchIfNothingLogged();
+}
+// A stopwatch that started itself shouldn't keep running once nothing is logged.
+// (One you started by hand is never touched.)
+function cancelAutoStopwatchIfNothingLogged(){
+  if(!(timer.running && timer.auto)) return;
+  if(current.exercises.some(ex => ex.sets.some(s => s.reps !== ''))) return;
+  timer = { running:false, elapsedMs:0, startedAt:null };
+  saveTimer(); renderTimer();
 }
 function inputMode(input){ input.setAttribute('inputmode','decimal'); input.setAttribute('pattern','[0-9]*'); }
 
@@ -1105,6 +1133,7 @@ function openWorkoutReview(clean){
   const rawSets = current.exercises.reduce((n, ex) => n + ex.sets.length, 0);
   if(rawSets > sets) notes.push(`${rawSets - sets} empty set${rawSets - sets === 1 ? '' : 's'} won't be saved.`);
   if(clean.some(ex => ex.name === 'Unnamed exercise')) notes.push('An exercise has no name — tap Modify to name it.');
+  if(elapsed > 4 * 3600 * 1000) notes.push('The session time is over 4 hours — if the stopwatch was left running, tap Modify and Reset it.');
   reviewNote.textContent = notes.join(' ');
   reviewNote.style.display = notes.length ? 'block' : 'none';
 
@@ -1168,7 +1197,7 @@ function commitToTodayEntry(newExercises, elapsedMs){
   if(existing){
     const mergedExercises = existing.exercises.concat(newExercises);
     existing.durationMs = (existing.durationMs || 0) + (elapsedMs || 0);
-    saveEditedEntry(existing, mergedExercises); // exercises assign synchronously; Sheet sync runs in background
+    saveEditedEntry(existing, mergedExercises); // saved to disk synchronously; Sheet sync runs in background
   } else {
     const id = uid();
     const entry = {
@@ -1191,6 +1220,9 @@ const historyEmptyNote = document.getElementById('historyEmptyNote');
 const historySearch = document.getElementById('historySearch');
 
 let editingEntryId = null;
+let editDraft = null; // { id, baseCount, exercises } — survives re-renders while editing
+// Background work (sync / import) must not rebuild the list under someone's fingers.
+function renderHistoryUnlessEditing(){ if(!editingEntryId) renderHistory(); }
 
 function formatDate(iso){
   const d = new Date(iso);
@@ -1216,6 +1248,13 @@ const historyPeriodNext = document.getElementById('historyPeriodNext');
 // the pager — "which week" stops being the relevant question once you're
 // looking for something specific.
 let historyPageWeek = null;
+let historyNewestSeen = null;
+// If you were on the newest page and something newer arrives, move with it;
+// if you had paged back to look at older data, stay where you are.
+function followNewest(page, seenTime, newest){
+  if(!page || page > newest || (page.getTime() === seenTime && newest.getTime() !== seenTime)) return newest;
+  return page;
+}
 
 function renderHistory(){
   historyList.innerHTML = '';
@@ -1228,7 +1267,8 @@ function renderHistory(){
     historyPeriodNav.style.display = 'none';
   } else {
     const newestWeek = weekStartOf(matched[0].date);
-    if(!historyPageWeek) historyPageWeek = newestWeek;
+    historyPageWeek = followNewest(historyPageWeek, historyNewestSeen, newestWeek);
+    historyNewestSeen = newestWeek.getTime();
     const weekEndExclusive = new Date(historyPageWeek.getFullYear(), historyPageWeek.getMonth(), historyPageWeek.getDate() + 7);
     visible = matched.filter(h => { const d = new Date(h.date); return d >= historyPageWeek && d < weekEndExclusive; });
 
@@ -1286,6 +1326,7 @@ function renderHistory(){
       editBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         editingEntryId = entry.id;
+        editDraft = null;
         renderHistory();
       });
 
@@ -1323,7 +1364,10 @@ historySearch.addEventListener('input', () => renderHistory());
 // Save re-syncs by deleting the old tagged rows and re-appending corrected
 // ones (reusing the exact same functions the delete feature already uses).
 function renderEditForm(container, entry){
-  const draft = JSON.parse(JSON.stringify(entry.exercises));
+  if(!editDraft || editDraft.id !== entry.id){
+    editDraft = { id: entry.id, baseCount: entry.exercises.length, exercises: JSON.parse(JSON.stringify(entry.exercises)) };
+  }
+  const draft = editDraft.exercises;
 
   const wrap = document.createElement('div');
   wrap.className = 'edit-form';
@@ -1422,7 +1466,7 @@ function renderEditForm(container, entry){
   const saveBtn = document.createElement('button'); saveBtn.className = 'btn-primary'; saveBtn.textContent = 'Save Changes';
   const cancelBtn = document.createElement('button'); cancelBtn.className = 'btn-ghost'; cancelBtn.textContent = 'Cancel';
 
-  saveBtn.addEventListener('click', async () => {
+  saveBtn.addEventListener('click', () => {
     const cleaned = draft
       .map(ex => ({
         name: sanitizeText(ex.name || 'Unnamed exercise').trim() || 'Unnamed exercise',
@@ -1433,37 +1477,32 @@ function renderEditForm(container, entry){
       .filter(ex => ex.sets.length > 0);
     if(cleaned.length === 0){ alert('A workout needs at least one set.'); return; }
 
-    saveBtn.disabled = true; cancelBtn.disabled = true; saveBtn.textContent = 'Saving…';
-    await saveEditedEntry(entry, cleaned);
-    editingEntryId = null;
+    // Anything appended to this day while the form was open (a workout saved or
+    // imported meanwhile) is kept, not overwritten by the older draft.
+    const addedMeanwhile = entry.exercises.slice(editDraft ? editDraft.baseCount : entry.exercises.length);
+    editingEntryId = null; editDraft = null;
+    saveEditedEntry(entry, cleaned.concat(addedMeanwhile));
     renderHistory();
     renderCalendar();
     renderProgress();
     renderAttendance();
   });
-  cancelBtn.addEventListener('click', () => { editingEntryId = null; renderHistory(); });
+  cancelBtn.addEventListener('click', () => { editingEntryId = null; editDraft = null; renderHistory(); });
 
   actionsRow.appendChild(saveBtn); actionsRow.appendChild(cancelBtn);
   wrap.appendChild(actionsRow);
   container.appendChild(wrap);
 }
 
-async function saveEditedEntry(entry, newExercises){
+// Always written to this device first — the Sheet upload happens afterwards in
+// the background, so closing the app (or a slow connection) can never lose the
+// change. Until it uploads, the entry shows as Pending and is retried.
+function saveEditedEntry(entry, newExercises){
   entry.exercises = newExercises;
   newExercises.forEach(ex => rememberExercise(ex.name, ex.muscle, ex.bodyweight));
-  if(entry.synced && userEmail){
-    try{
-      const token = await getValidToken();
-      await resyncEntryToSheet(token, entry);
-      entry.synced = true;
-    } catch(err){
-      entry.synced = false;
-      alert(isAuthError(err)
-        ? 'Saved locally. Couldn\'t reach Google just now — it\'ll sync automatically once the connection is back (or tap Reconnect sync in Settings).'
-        : 'Saved locally, but couldn\'t update Google Sheets (check your connection). It will resync automatically next time.');
-    }
-  }
+  markDirty(entry);
   saveHistory();
+  if(userEmail) syncAll(false);
 }
 
 // ---------- Delete with undo ----------
@@ -1492,6 +1531,7 @@ function deleteWorkout(entry){
   if(index === -1) return;
   history.splice(index, 1);
   saveHistory();
+  saveList(K_DELETED_IDS, loadList(K_DELETED_IDS).concat(entryIds(entry)));
 
   const pending = loadPendingDeletes();
   pending.push(entry);
@@ -1510,6 +1550,8 @@ function undoDelete(){
   history.splice(pendingDelete.index, 0, pendingDelete.entry);
   saveHistory();
   savePendingDeletes(loadPendingDeletes().filter(e => e.id !== pendingDelete.entry.id));
+  const undone = new Set(entryIds(pendingDelete.entry));
+  saveList(K_DELETED_IDS, loadList(K_DELETED_IDS).filter(id => !undone.has(id)));
   renderHistory(); renderCalendar(); renderProgress(); renderAttendance();
   pendingDelete = null;
   hideToast();
@@ -1524,20 +1566,37 @@ function finalizePendingDelete(){
   finalizeDeleteById(entry.id, entry);
 }
 
+function dequeueDelete(id){ savePendingDeletes(loadPendingDeletes().filter(e => e.id !== id)); }
+// Signed out and never uploaded: there is nothing remote to clean up.
+function isLocalOnlyDelete(entry){ return !userEmail && !entry.synced && getActiveIdentity() === LOCAL_IDENTITY; }
+
+// Removes one queued deletion's rows. Call only while holding the Sheet lock.
+// Always asks the Sheet, even for a "Pending" workout — an edited one still has
+// its older rows up there.
+async function removeQueuedDelete(entry){
+  if(!userEmail || !loadPendingDeletes().some(e => e.id === entry.id)) return; // undone meanwhile
+  await deleteFromSheet(entry);
+  dequeueDelete(entry.id);
+}
+async function processPendingDeletesLocked(){
+  for(const entry of loadPendingDeletes()){
+    if(pendingDelete && pendingDelete.entry.id === entry.id) continue; // still undoable
+    try{ await removeQueuedDelete(entry); }
+    catch(err){ if(isRateLimit(err)) throw err; /* otherwise stays queued */ }
+  }
+}
+
 // Attempts the remote cleanup for a queued deletion. Leaves it queued
 // (rather than dropping it) whenever the remote delete couldn't actually
-// happen yet, so it's retried on a later, signed-in/online session.
+// happen yet, so it's retried by the next sync.
 async function finalizeDeleteById(id, entryHint){
   const entry = entryHint || loadPendingDeletes().find(e => e.id === id);
   if(!entry) return;
-
-  if(entry.synced){
-    if(!userEmail) return; // not signed in this session — retry later
-    try{ await deleteFromSheet(entry); }
-    catch(err){ return; } // offline or auth failure — retry later
-  }
-
-  savePendingDeletes(loadPendingDeletes().filter(e => e.id !== id));
+  if(!userEmail){ if(isLocalOnlyDelete(entry)) dequeueDelete(id); return; }
+  try{
+    await getValidToken();
+    await withSheetLock(() => removeQueuedDelete(entry));
+  } catch(err){ /* offline or auth — retried by the next sync */ }
 }
 
 async function flushStalePendingDeletes(){
@@ -1784,9 +1843,10 @@ function getExerciseTrend(exerciseName){
   if(!key) return [];
   const points = [];
   [...history].reverse().forEach(entry => {
-    const ex = entry.exercises.find(e => e.name.trim().toLowerCase() === key);
-    if(ex && ex.sets.length){
-      points.push({ date: entry.date, volume: computeSetVolume(ex.sets, ex.bodyweight) });
+    // Every block of this exercise that day counts, not just the first.
+    const matches = entry.exercises.filter(e => e.name.trim().toLowerCase() === key && e.sets.length);
+    if(matches.length){
+      points.push({ date: entry.date, volume: matches.reduce((sum, m) => sum + computeSetVolume(m.sets, m.bodyweight), 0) });
     }
   });
   return points.map((p, i) => {
@@ -1924,10 +1984,11 @@ function pointsInMonth(points, monthStart){
 // rather than reusing a stale page from a different exercise.
 let progressPageMonth = null;
 let progressPageMonthFor = null;
+let progressNewestSeen = null;
 
 function renderProgressForExercise(name){
   const allPoints = getExerciseTrend(name);
-  if(progressPageMonthFor !== name){ progressPageMonth = null; progressPageMonthFor = name; }
+  if(progressPageMonthFor !== name){ progressPageMonth = null; progressNewestSeen = null; progressPageMonthFor = name; }
 
   if(allPoints.length === 0){
     progressPeriodNav.style.display = 'none';
@@ -1939,7 +2000,8 @@ function renderProgressForExercise(name){
 
   const earliestMonth = monthStartOf(allPoints[0].date);
   const latestMonth = monthStartOf(allPoints[allPoints.length - 1].date);
-  if(!progressPageMonth) progressPageMonth = latestMonth;
+  progressPageMonth = followNewest(progressPageMonth, progressNewestSeen, latestMonth);
+  progressNewestSeen = latestMonth.getTime();
 
   const points = pointsInMonth(allPoints, progressPageMonth);
 
@@ -2016,6 +2078,7 @@ const muscleList = document.getElementById('muscleList');
 const muscleLegend = document.getElementById('muscleLegend');
 
 let musclePageWeek = null;
+let muscleNewestSeen = null;
 
 function addDays(date, n){
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + n);
@@ -2072,7 +2135,8 @@ function renderMuscleProgress(){
 
   const newestWeek = weekStartOf(history.reduce((a, h) => new Date(h.date) > new Date(a.date) ? h : a).date);
   const earliestWeek = weekStartOf(history.reduce((a, h) => new Date(h.date) < new Date(a.date) ? h : a).date);
-  if(!musclePageWeek) musclePageWeek = newestWeek;
+  musclePageWeek = followNewest(musclePageWeek, muscleNewestSeen, newestWeek);
+  muscleNewestSeen = newestWeek.getTime();
 
   musclePeriodNav.style.display = 'flex';
   musclePeriodLabel.textContent = weekRangeLabel(musclePageWeek);
@@ -2594,6 +2658,24 @@ bwToggleBtn.addEventListener('click', () => {
   }
 });
 
+// Picking another date shows that date's weight (or nothing), never today's.
+bwDateInput.addEventListener('change', () => {
+  const found = bodyweightLog.find(e => dateKey(new Date(e.date)) === bwDateInput.value);
+  bwWeightInput.value = found ? found.weight : '';
+});
+
+async function deleteBodyweightEntry(entry){
+  const key = dateKey(new Date(entry.date));
+  const label = new Date(entry.date).toLocaleDateString(undefined, { month:'short', day:'numeric', year:'numeric' });
+  const ok = await confirmDialog({ title: 'Delete weight entry?', message: `The weight logged for ${label} will be removed.`, confirmLabel: 'Delete' });
+  if(!ok) return;
+  bodyweightLog = bodyweightLog.filter(e => dateKey(new Date(e.date)) !== key);
+  saveBodyweightLog();
+  saveList(K_BW_DELETED, loadList(K_BW_DELETED).filter(k => k !== key).concat(key));
+  renderBodyweight();
+  syncAll(false);
+}
+
 bwSaveBtn.addEventListener('click', () => {
   const weight = parseFloat(bwWeightInput.value);
   if(!bwDateInput.value || !(weight > 0)){ alert('Enter a date and a weight greater than 0.'); return; }
@@ -2606,6 +2688,7 @@ bwSaveBtn.addEventListener('click', () => {
     bodyweightLog.push({ id: uid(), date: new Date(y, m - 1, d, 12).toISOString(), weight });
   }
   saveBodyweightLog();
+  saveList(K_BW_DELETED, loadList(K_BW_DELETED).filter(k => k !== key)); // logged again on purpose
   bwLogForm.style.display = 'none';
   bwToggleBtn.textContent = '+ Log Weight';
   renderBodyweight();
@@ -2704,7 +2787,12 @@ function renderBodyweightList(points, container){
     badge.className = 'progress-session-badge';
     badge.textContent = p.status ? (p.status === 'up' ? '↑ Up' : p.status === 'down' ? '↓ Down' : '→ Stable') : 'First';
 
-    row.appendChild(dateSpan); row.appendChild(wSpan); row.appendChild(badge);
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'bw-del-btn'; del.textContent = '✕';
+    del.setAttribute('aria-label', 'Delete weight entry for ' + dateSpan.textContent);
+    del.addEventListener('click', () => deleteBodyweightEntry(p));
+
+    row.appendChild(dateSpan); row.appendChild(wSpan); row.appendChild(badge); row.appendChild(del);
     container.appendChild(row);
   });
 }
@@ -2782,7 +2870,16 @@ function persistToken(){
     localStorage.removeItem(K_TOKEN_EXPIRY);
   }
 }
+// An "Undo delete" still on screen belongs to the identity being left; the
+// deletion itself stays queued with that identity's data.
+function dropPendingUndo(){
+  if(!pendingDelete) return;
+  clearTimeout(pendingDelete.timeoutId);
+  pendingDelete = null;
+  hideToast();
+}
 function clearSession(){
+  dropPendingUndo();
   accessToken = null; tokenExpiry = 0; userEmail = null; userPicture = null; spreadsheetId = null; sheetMetaCache = null;
   localStorage.removeItem(K_LAST_EMAIL);
   localStorage.removeItem(K_USER_PICTURE);
@@ -2803,6 +2900,10 @@ function clearSession(){
 // (not during the early session-restore check at script init, which is
 // followed by the normal Init-section render pass anyway).
 function refreshAfterIdentitySwitch(){
+  editingEntryId = null; editDraft = null;
+  historyPageWeek = null; musclePageWeek = null; progressPageMonth = null; progressPageMonthFor = null;
+  weekPageOffset = 0; monthPageHalf = null;
+  renderBodyweight();
   displayNameInput.value = getDisplayName();
   renderBrandGreeting();
   renderExercises();
@@ -2852,10 +2953,9 @@ function updateAuthUI(){
     } else {
       sheetLink.style.display = 'none';
     }
-    const unit = getWeightUnit();
-    unitKgBtn.classList.toggle('active', unit === 'kg');
-    unitLbBtn.classList.toggle('active', unit === 'lb');
   }
+  unitKgBtn.classList.toggle('active', getWeightUnit() === 'kg');
+  unitLbBtn.classList.toggle('active', getWeightUnit() === 'lb');
 
   refreshSyncBadge();
 }
@@ -2902,16 +3002,10 @@ function initTokenClientIfReady(){
       // The stored token has expired (app was closed for a while). No popup
       // is possible without a tap; the account stays signed in and the first
       // button tap renews the connection and syncs.
-    } else if(!spreadsheetId){
-      // The persisted token is still valid, so there's nothing to
-      // reconnect — but spreadsheetId itself only ever gets resolved as a
-      // side effect of a sync, so without this a reload would otherwise
-      // leave "Open Google Sheet" hidden until some other action happened
-      // to sync. ensureSpreadsheet() (called inside syncAll) refreshes the
-      // UI itself once it resolves.
-      syncAll(false).then(ingestFromSheetQuietly);
     } else {
-      ingestFromSheetQuietly();
+      // Import first, then upload. (This also resolves spreadsheetId, which
+      // brings back the "Open Google Sheet" link after a reload.)
+      ingestFromSheetQuietly().then(() => syncAll(false));
     }
   }
 }
@@ -2959,24 +3053,32 @@ document.addEventListener('click', (e) => {
   if(!btn || btn === signInBtn || btn === signOutBtn || btn === reconnectBtn) return;
   if(lastRenewFailAt && Date.now() - lastRenewFailAt < RENEW_RETRY_MS) return;
   renewConnection()
-    .then(() => { lastRenewFailAt = 0; return syncAll(false).then(ingestFromSheetQuietly); })
+    .then(() => { lastRenewFailAt = 0; return ingestFromSheetQuietly().then(() => syncAll(false)); })
     .catch(() => { lastRenewFailAt = Date.now(); });
 }, true); // capture: runs inside the tap itself, which the popup requires
 
 reconnectBtn.addEventListener('click', () => {
-  renewConnection().then(() => syncAll(true)).then(ingestFromSheetQuietly).catch(() => {
+  renewConnection().then(ingestFromSheetQuietly).then(() => syncAll(true)).catch(() => {
     setSyncStatus('err', "Couldn't reconnect to Google yet — check your connection and try again. Your data is safe on this device.");
   });
 });
 
-unitKgBtn.addEventListener('click', () => {
-  localStorage.setItem(K_WEIGHT_UNIT, 'kg'); updateAuthUI(); renderExercises();
-  if(userEmail && accessToken) syncWeightUnitToSheet(accessToken).catch(() => {});
-});
-unitLbBtn.addEventListener('click', () => {
-  localStorage.setItem(K_WEIGHT_UNIT, 'lb'); updateAuthUI(); renderExercises();
-  if(userEmail && accessToken) syncWeightUnitToSheet(accessToken).catch(() => {});
-});
+async function changeWeightUnit(unit){
+  if(unit === getWeightUnit()) return;
+  if(history.length || bodyweightLog.length){
+    const ok = await confirmDialog({
+      title: `Switch to ${unit.toUpperCase()}?`,
+      message: `Numbers you've already saved are not converted. They will be shown as ${unit} exactly as you typed them.`,
+      confirmLabel: 'Switch', danger: false
+    });
+    if(!ok) return;
+  }
+  localStorage.setItem(K_WEIGHT_UNIT, unit);
+  updateAuthUI(); renderExercises(); renderHistory(); renderCalendar(); renderProgress(); renderAttendance(); renderBodyweight();
+  if(userEmail && tokenLive()) syncWeightUnitToSheet(accessToken).catch(() => {});
+}
+unitKgBtn.addEventListener('click', () => changeWeightUnit('kg'));
+unitLbBtn.addEventListener('click', () => changeWeightUnit('lb'));
 
 // ---------- Display name (local, with best-effort sync to the Sheet) ----------
 function renderBrandGreeting(){
@@ -3017,6 +3119,7 @@ async function afterSignIn(){
     // whatever was active before (or merging it in, if it was unclaimed
     // local-only data) so this account's view can never end up mixed with
     // a different one's. See switchActiveIdentity for the exact rules.
+    if(getActiveIdentity() !== newEmail){ dropPendingUndo(); spreadsheetId = null; sheetMetaCache = null; }
     switchActiveIdentity(newEmail);
     userEmail = newEmail;
     userPicture = info.picture || null;
@@ -3033,7 +3136,7 @@ async function afterSignIn(){
     // Awaited (not fire-and-forget) so it can't race the sync below into
     // migrating the same tab twice at once; best-effort per tab regardless,
     // so a single tab failing here never blocks the rest of sign-in.
-    try{ await migrateAllDateSheets(accessToken); } catch(e){ /* retried next sign-in */ }
+    try{ await withSheetLock(() => migrateAllDateSheets(accessToken)); } catch(e){ /* retried next sign-in */ }
 
     // Adopt a display name automatically the first time this device signs
     // in: prefer whatever name is already saved in the Sheet (set from
@@ -3070,8 +3173,7 @@ async function afterSignIn(){
     const restoredSummary = describeRestore(await restoreFromSheet());
     setSyncStatus('ok', restoredSummary ? `Loaded ${restoredSummary} from your Sheet.` : 'Signed in — up to date.');
 
-    await flushStalePendingDeletes();
-    await syncAll(false);
+    await syncAll(false); // also finishes any queued deletions
   } catch(err){
     setSyncStatus('err', isAuthError(err) ? 'Sign-in didn\'t complete — please try again.' : 'Sign-in error: ' + err.message);
   }
@@ -3082,6 +3184,33 @@ async function afterSignIn(){
 function isAuthError(err){
   const msg = (err && err.message) || '';
   return /not configured|access_denied|interaction_required|consent_required|invalid_grant|login_required|popup|timeout|needs_tap|token/i.test(msg);
+}
+
+// Every Google request goes through here: if Google says "too many requests"
+// (429 — the request was not executed, so retrying is safe) wait and try
+// again, and never let a hung connection block everything queued behind it.
+const RATE_RETRY_MS = [2000, 6000, 15000];
+async function gfetch(url, options){
+  for(let attempt = 0; ; attempt++){
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    let res;
+    try{ res = await fetch(url, { ...(options || {}), signal: ctrl.signal }); }
+    finally{ clearTimeout(timer); }
+    if(res.status !== 429 || attempt >= RATE_RETRY_MS.length) return res;
+    await new Promise(resolve => setTimeout(resolve, RATE_RETRY_MS[attempt]));
+  }
+}
+function isRateLimit(err){ return /\(429\)/.test((err && err.message) || ''); }
+
+// Sync, import and delete all read-then-write the same Sheet, so they take
+// turns — two of them interleaving is what duplicates or resurrects rows.
+// Never call a locking function from inside a locked task.
+let sheetQueue = Promise.resolve();
+function withSheetLock(task){
+  const run = sheetQueue.then(task);
+  sheetQueue = run.then(() => {}, () => {});
+  return run;
 }
 
 // One renewal at a time: concurrent callers (a sync and a tap, say) share
@@ -3127,30 +3256,39 @@ async function getValidToken(){
   return renewConnection();
 }
 
-async function ensureSpreadsheet(){
+// Only one lookup/creation at a time, so two callers can't both create one.
+let ensureSheetInFlight = null;
+function ensureSpreadsheet(){
+  if(!ensureSheetInFlight) ensureSheetInFlight = findOrCreateSpreadsheet().finally(() => { ensureSheetInFlight = null; });
+  return ensureSheetInFlight;
+}
+
+async function findOrCreateSpreadsheet(){
   const key = sheetIdKey(userEmail);
   const token = await getValidToken();
   let id = localStorage.getItem(key);
 
   try{
     if(id){
-      const check = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}?fields=spreadsheetId`, { headers:{ Authorization:'Bearer '+token } });
+      const check = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}?fields=spreadsheetId`, { headers:{ Authorization:'Bearer '+token } });
       if(check.ok){ spreadsheetId = id; await loadSheetMeta(token); return id; }
+      // Only a definite "it isn't there" forgets the stored sheet. A rate
+      // limit, outage or auth hiccup must never lead to a second, empty one.
+      if(check.status !== 404) throw new Error('Could not open your Sheet (' + check.status + ')');
       localStorage.removeItem(key);
     }
 
-    const searchRes = await fetch(
-      'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent("name='Gym Log Data' and trashed=false") + '&fields=files(id,name)',
+    const searchRes = await gfetch(
+      'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent("name='Gym Log Data' and trashed=false") + '&orderBy=createdTime&fields=files(id,name)',
       { headers:{ Authorization:'Bearer '+token } }
     );
-    if(searchRes.ok){
-      const data = await searchRes.json();
-      if(data.files && data.files.length){
-        spreadsheetId = data.files[0].id;
-        localStorage.setItem(key, spreadsheetId);
-        await loadSheetMeta(token);
-        return spreadsheetId;
-      }
+    if(!searchRes.ok) throw new Error('Could not search your Drive (' + searchRes.status + ')');
+    const found = await searchRes.json();
+    if(found.files && found.files.length){
+      spreadsheetId = found.files[0].id;
+      localStorage.setItem(key, spreadsheetId);
+      await loadSheetMeta(token);
+      return spreadsheetId;
     }
 
     spreadsheetId = await createSpreadsheet(token);
@@ -3167,7 +3305,7 @@ async function ensureSpreadsheet(){
 }
 
 async function loadSheetMeta(token){
-  const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`, { headers:{ Authorization:'Bearer '+token } });
+  const res = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`, { headers:{ Authorization:'Bearer '+token } });
   if(!res.ok) throw new Error('Failed to read spreadsheet (' + res.status + ')');
   const data = await res.json();
   sheetMetaCache = {};
@@ -3175,7 +3313,7 @@ async function loadSheetMeta(token){
 }
 
 async function createSpreadsheet(token){
-  const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+  const createRes = await gfetch('https://sheets.googleapis.com/v4/spreadsheets', {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({
@@ -3187,7 +3325,7 @@ async function createSpreadsheet(token){
   const created = await createRes.json();
   const id = created.spreadsheetId;
 
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values:batchUpdate`, {
+  await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({
@@ -3209,7 +3347,7 @@ async function createSpreadsheet(token){
 // A1/A2 intro text above so it's easy to spot and edit by hand in the Sheet.
 async function readDisplayNameFromSheet(token){
   if(!spreadsheetId) return null;
-  const res = await fetch(
+  const res = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Overview!B4`,
     { headers:{ Authorization:'Bearer '+token } }
   );
@@ -3221,7 +3359,7 @@ async function syncDisplayNameToSheet(token){
   if(!spreadsheetId) return;
   const name = getDisplayName();
   if(!name) return;
-  await fetch(
+  await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Overview!A4:B4?valueInputOption=USER_ENTERED`,
     { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values:[['Name', name]] }) }
   );
@@ -3231,7 +3369,7 @@ async function syncDisplayNameToSheet(token){
 // Name row above, one below it.
 async function readWeightUnitFromSheet(token){
   if(!spreadsheetId) return null;
-  const res = await fetch(
+  const res = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Overview!B5`,
     { headers:{ Authorization:'Bearer '+token } }
   );
@@ -3242,7 +3380,7 @@ async function readWeightUnitFromSheet(token){
 }
 async function syncWeightUnitToSheet(token){
   if(!spreadsheetId) return;
-  await fetch(
+  await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/Overview!A5:B5?valueInputOption=USER_ENTERED`,
     { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values:[['Weight Unit', getWeightUnit()]] }) }
   );
@@ -3259,6 +3397,8 @@ function sheetTitleForDate(iso){
 // drop-set continuations (main stage + each drop) — a drop set genuinely
 // is one set with stages — but nothing is packed *across* sets anymore,
 // unlike the old one-row-per-exercise layout.
+function sheetNumber(v){ return /^-?\d+(\.\d+)?$/.test(String(v)) ? Number(v) : v; }
+function isOldFormatHeader(header){ return header[0] === 'Exercise' && header[1] === 'Sets'; }
 function newHeaderRow(){
   return ['Exercise', 'Set', 'Reps', `Weight (${getWeightUnit().toUpperCase()})`, 'Set Time', 'Rest Time', 'Muscle', 'Type'];
 }
@@ -3266,8 +3406,14 @@ function exerciseRowsForEntry(entry){
   const rows = [];
   entry.exercises.forEach(ex => {
     ex.sets.forEach((s, i) => {
-      const reps = setStages(s).map(st => st.reps === '' ? '-' : st.reps).join('/');
-      const weight = setStages(s).map(st => st.weight === '' ? '-' : st.weight).join('/');
+      // Written with RAW (not "as if typed"), so a drop set like 12/10/8 stays
+      // text instead of becoming a date; a plain set stays a real number.
+      const cell = (key) => {
+        const stages = setStages(s);
+        if(stages.length === 1) return stages[0][key] === '' ? '-' : sheetNumber(stages[0][key]);
+        return stages.map(st => st[key] === '' ? '-' : st[key]).join('/');
+      };
+      const reps = cell('reps'), weight = cell('weight');
       const setTime = s.setDurationMs ? fmtShort(s.setDurationMs) : '-';
       const restTime = s.restBeforeMs != null ? fmtShort(s.restBeforeMs) : '-';
       rows.push([ex.name, i + 1, reps, weight, setTime, restTime, ex.muscle || '', ex.bodyweight ? 'Bodyweight' : '']);
@@ -3282,7 +3428,7 @@ function exerciseRowsForEntry(entry){
 // per row, since migrated rows came from different original workouts).
 async function writeRowNotes(token, sheetId, startRow, endRow, notes){
   const rows = notes.map(note => ({ values: [ note ? { note } : {} ] }));
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  const res = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests:[ {
@@ -3293,10 +3439,11 @@ async function writeRowNotes(token, sheetId, startRow, endRow, notes){
       }
     } ] })
   });
+  if(!res.ok) throw new Error('Could not tag rows (' + res.status + ')');
 }
 
 async function setHeaderBold(token, sheetId){
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests:[ {
@@ -3319,23 +3466,22 @@ async function setHeaderBold(token, sheetId){
 // either the untouched original tab, or both the original and a retryable
 // staging tab — never a half-rewritten original.
 async function migrateDateSheetIfNeeded(token, title){
-  const headerRes = await fetch(
+  const headerRes = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${title}'!A1:H1`)}`,
     { headers:{ Authorization:'Bearer '+token } }
   );
-  if(!headerRes.ok) return; // best-effort — leave it for the next sync to retry
+  if(!headerRes.ok) throw new Error('Migration: could not read "' + title + '" (' + headerRes.status + ')');
   const headerData = await headerRes.json();
   const header = (headerData.values && headerData.values[0]) || [];
-  if(header[1] === 'Set') return; // already new format
-  if(header.length === 0) return; // not a recognizable date tab — leave alone
+  if(!isOldFormatHeader(header)) return; // already new format, or not one of ours — leave alone
 
-  const fullRes = await fetch(
+  const fullRes = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}` +
     `?ranges=${encodeURIComponent(`'${title}'!A1:I5000`)}` +
     `&fields=${encodeURIComponent('sheets.data.rowData.values(formattedValue,note)')}`,
     { headers:{ Authorization:'Bearer '+token } }
   );
-  if(!fullRes.ok) return;
+  if(!fullRes.ok) throw new Error('Migration: could not read "' + title + '" (' + fullRes.status + ')');
   const fullData = await fullRes.json();
   const rowData = (fullData.sheets && fullData.sheets[0] && fullData.sheets[0].data && fullData.sheets[0].data[0] && fullData.sheets[0].data[0].rowData) || [];
 
@@ -3363,7 +3509,7 @@ async function migrateDateSheetIfNeeded(token, title){
     const restTimeParts = (cells[8] || '').split('+');
     repsParts.forEach((rp, i) => {
       newRows.push([
-        name, i + 1, rp, weightParts[i] || '-', setTimeParts[i] || '-', restTimeParts[i] || '-', muscle, type
+        name, i + 1, sheetNumber(rp), sheetNumber(weightParts[i] || '-'), setTimeParts[i] || '-', restTimeParts[i] || '-', muscle, type
       ]);
       newNotes.push(note);
     });
@@ -3374,14 +3520,14 @@ async function migrateDateSheetIfNeeded(token, title){
     // Leftover from a previously interrupted migration attempt — the
     // original tab is still intact (we never got as far as removing it),
     // so it's safe to discard this stale attempt and redo it cleanly.
-    await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+    await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
       method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
       body: JSON.stringify({ requests:[ { deleteSheet:{ sheetId: sheetMetaCache[tempTitle] } } ] })
     });
     delete sheetMetaCache[tempTitle];
   }
 
-  const addRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  const addRes = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests:[ { addSheet:{ properties:{ title: tempTitle, gridProperties:{ frozenRowCount:1 } } } } ] })
   });
@@ -3391,15 +3537,15 @@ async function migrateDateSheetIfNeeded(token, title){
   if(!sheetMetaCache) sheetMetaCache = {};
   sheetMetaCache[tempTitle] = tempSheetId;
 
-  const headerWriteRes = await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tempTitle}'!A1:H1`)}?valueInputOption=USER_ENTERED`,
+  const headerWriteRes = await gfetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tempTitle}'!A1:H1`)}?valueInputOption=RAW`,
     { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values:[ newHeaderRow() ] }) }
   );
   if(!headerWriteRes.ok) throw new Error('Migration: could not write header for "' + title + '"');
 
   if(newRows.length){
-    const appendRes = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tempTitle}'!A1`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    const appendRes = await gfetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${tempTitle}'!A1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
       { method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values: newRows }) }
     );
     if(!appendRes.ok) throw new Error('Migration: could not write rows for "' + title + '"');
@@ -3410,9 +3556,9 @@ async function migrateDateSheetIfNeeded(token, title){
   }
 
   if(durationText){
-    await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
+    await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
       method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
-      body: JSON.stringify({ valueInputOption:'USER_ENTERED', data:[
+      body: JSON.stringify({ valueInputOption:'RAW', data:[
         { range:`'${tempTitle}'!J1`, values:[['Duration']] },
         { range:`'${tempTitle}'!J2`, values:[[durationText]] }
       ] })
@@ -3424,7 +3570,7 @@ async function migrateDateSheetIfNeeded(token, title){
   // Everything is staged and verified — safe to remove the old tab and
   // rename the staging tab into its place, in one atomic batch.
   const oldSheetId = sheetMetaCache[title];
-  const swapRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  const swapRes = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests:[
       { deleteSheet:{ sheetId: oldSheetId } },
@@ -3437,26 +3583,49 @@ async function migrateDateSheetIfNeeded(token, title){
   delete sheetMetaCache[tempTitle];
 }
 
-// Runs migration across every existing date tab (skipping Overview and the
-// two aggregate tabs) — called once per sign-in/sync so nothing logged
-// before this update is left behind in the old format.
+// Which tabs are already known to be in the current format. Remembered per
+// spreadsheet so each tab is checked once — not on every sync, which would
+// cost one request per workout day and run into Google's per-minute limit.
+function migratedKey(){ return 'gymlog_migrated_tabs_' + spreadsheetId; }
+function knownCurrentTabs(){ return new Set(loadList(migratedKey())); }
+function rememberCurrentTabs(set){ localStorage.setItem(migratedKey(), JSON.stringify([...set])); }
+
+// Converts any old-format date tab. Only tabs named like a date are ever
+// looked at, so tabs you add yourself are never touched. Headers of all
+// unchecked tabs are read in one request per 100.
 async function migrateAllDateSheets(token){
   if(!sheetMetaCache) await loadSheetMeta(token);
-  const skip = new Set(['Overview', 'Weekly Progress', 'Monthly Progress', 'Yearly Progress', 'Body Weight']);
-  const titles = Object.keys(sheetMetaCache).filter(t => !skip.has(t) && !t.endsWith(' (migrating)'));
-  for(const title of titles){
-    try{ await migrateDateSheetIfNeeded(token, title); }
-    catch(e){ /* best-effort — this tab is retried on the next sign-in/sync */ }
+  const done = knownCurrentTabs();
+  const titles = Object.keys(sheetMetaCache).filter(t => parseSheetTitleToDateParts(t) && !done.has(t));
+  for(let i = 0; i < titles.length; i += 100){
+    const chunk = titles.slice(i, i + 100);
+    const ranges = chunk.map(t => 'ranges=' + encodeURIComponent(`'${t}'!A1:H1`)).join('&');
+    const res = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${ranges}`, { headers:{ Authorization:'Bearer '+token } });
+    if(!res.ok) break; // retried on the next sync
+    const data = await res.json();
+    for(let j = 0; j < chunk.length; j++){
+      const range = (data.valueRanges || [])[j];
+      const header = (range && range.values && range.values[0]) || [];
+      if(header[1] === 'Set'){ done.add(chunk[j]); continue; }
+      if(!isOldFormatHeader(header)) continue;
+      try{ await migrateDateSheetIfNeeded(token, chunk[j]); done.add(chunk[j]); }
+      catch(e){ /* best-effort — this tab is retried on the next sign-in/sync */ }
+    }
   }
+  rememberCurrentTabs(done);
 }
 
 async function ensureDateSheet(token, title){
   if(sheetMetaCache && sheetMetaCache[title] != null){
-    await migrateDateSheetIfNeeded(token, title);
+    const done = knownCurrentTabs();
+    if(!done.has(title)){
+      await migrateDateSheetIfNeeded(token, title);
+      done.add(title); rememberCurrentTabs(done);
+    }
     return sheetMetaCache[title];
   }
 
-  const addRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  const addRes = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests:[ { addSheet:{ properties:{ title, gridProperties:{ frozenRowCount:1 } } } } ] })
@@ -3466,8 +3635,8 @@ async function ensureDateSheet(token, title){
   const sheetId = added.replies[0].addSheet.properties.sheetId;
 
   const headerRange = `'${title}'!A1:H1`;
-  const headerRes = await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(headerRange)}?valueInputOption=USER_ENTERED`,
+  const headerRes = await gfetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(headerRange)}?valueInputOption=RAW`,
     { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values:[ newHeaderRow() ] }) }
   );
   if(!headerRes.ok) throw new Error('Failed to write header for "' + title + '" (' + headerRes.status + ')');
@@ -3496,17 +3665,18 @@ async function tagRowsWithWorkoutId(token, sheetId, updatedRange, workoutId){
 // reflects entry.durationMs, including for a duration-only save with no
 // exercises yet.
 async function writeDurationCell(token, title, durationMs){
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
+  const res = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({
-      valueInputOption:'USER_ENTERED',
+      valueInputOption:'RAW',
       data:[
         { range:`'${title}'!J1`, values:[['Duration']] },
         { range:`'${title}'!J2`, values:[[fmt(durationMs || 0)]] }
       ]
     })
   });
+  if(!res.ok) throw new Error('Could not write duration (' + res.status + ')');
 }
 
 async function syncEntry(token, entry){
@@ -3520,7 +3690,7 @@ async function syncEntry(token, entry){
 
   // If this tab already has rows from an earlier workout logged the same day,
   // add a small time-stamped separator so the two sessions don't blend together.
-  const existingRes = await fetch(
+  const existingRes = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${title}'!A2:A`)}`,
     { headers:{ Authorization:'Bearer '+token } }
   );
@@ -3529,22 +3699,37 @@ async function syncEntry(token, entry){
 
   const rows = [];
   if(hasPriorSession){
-    const time = new Date(entry.date).toLocaleTimeString(undefined, { hour:'2-digit', minute:'2-digit' });
+    const time = new Date(entry.date).toLocaleTimeString('en-US', { hour:'2-digit', minute:'2-digit' });
     rows.push([`— ${time} —`, '', '', '', '', '', '', '']);
   }
   rows.push(...exerciseRows);
 
   const appendRange = `'${title}'!A1`;
-  const appendRes = await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(appendRange)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+  const appendRes = await gfetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(appendRange)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
     { method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values: rows }) }
   );
   if(!appendRes.ok) throw new Error('Append failed for "' + title + '" (' + appendRes.status + ')');
   const appendData = await appendRes.json();
   const updatedRange = appendData.updates && appendData.updates.updatedRange;
 
+  // Untagged rows could never be replaced, deleted or restored — if tagging
+  // fails, take them back out and let the whole workout retry later.
   try{ await tagRowsWithWorkoutId(token, sheetId, updatedRange, entry.id); }
-  catch(e){ /* best-effort — losing the tag just means a future delete can't auto-clean this one */ }
+  catch(err){
+    await removeAppendedRows(token, sheetId, updatedRange).catch(() => {});
+    throw err;
+  }
+}
+
+async function removeAppendedRows(token, sheetId, updatedRange){
+  const m = /!A(\d+):[A-Za-z]+(\d+)/.exec(updatedRange || '');
+  if(!m) return;
+  await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+    method:'POST',
+    headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
+    body: JSON.stringify({ requests:[ { deleteDimension:{ range:{ sheetId, dimension:'ROWS', startIndex: Number(m[1]) - 1, endIndex: Number(m[2]) } } } ] })
+  });
 }
 
 // Finds the rows tagged for this workout in its date tab and removes them.
@@ -3560,7 +3745,7 @@ async function deleteFromSheet(entry){
   let sheetId = sheetMetaCache[title];
   if(sheetId == null) return; // no tab for that date — nothing to remove
 
-  const getRes = await fetch(
+  const getRes = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}` +
     `?ranges=${encodeURIComponent(`'${title}'!A2:A2000`)}` +
     `&fields=${encodeURIComponent('sheets.data.rowData.values.note')}`,
@@ -3596,7 +3781,7 @@ async function deleteFromSheet(entry){
     .sort((a, b) => b[0] - a[0])
     .map(([start, end]) => ({ deleteDimension:{ range:{ sheetId, dimension:'ROWS', startIndex: start - 1, endIndex: end } } }));
 
-  const delRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  const delRes = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests })
@@ -3628,13 +3813,15 @@ function parseSheetTitleToDateParts(title){
 }
 
 function parseSeparatorTime(text){
-  const m = /—\s*(\d{1,2}):(\d{2})\s*([AP]M)\s*—/i.exec(text || '');
+  const m = /—\s*(\d{1,2})[:.](\d{2})\s*([AP]\.?\s?M\.?)?\s*—/i.exec(text || '');
   if(!m) return null;
   let hours = parseInt(m[1], 10);
   const minutes = parseInt(m[2], 10);
-  const isPM = /PM/i.test(m[3]);
-  if(isPM && hours !== 12) hours += 12;
-  if(!isPM && hours === 12) hours = 0;
+  if(m[3]){ // 12-hour clock; without AM/PM it's already 24-hour
+    const isPM = /^p/i.test(m[3]);
+    if(isPM && hours !== 12) hours += 12;
+    if(!isPM && hours === 12) hours = 0;
+  }
   return { hours, minutes };
 }
 
@@ -3643,7 +3830,7 @@ function parseSeparatorTime(text){
 // migrated yet (or a migration attempt that failed); every new sync writes
 // and reads the new format exclusively.
 function exercisesFromOldFormatRows(rows){
-  return rows.filter(r => r[0]).map(r => {
+  return rows.filter(r => r[0] && !/^—/.test(r[0])).map(r => {
     const repsParts = (r[2] || '').split('+');
     const weightParts = (r[3] || '').split('+');
     const setTimeParts = (r[7] || '').split('+');
@@ -3681,7 +3868,7 @@ function exercisesFromNewFormatRows(rows){
   const exercises = [];
   let currentEx = null;
   rows.forEach(r => {
-    if(!r[0]) return;
+    if(!r[0] || /^—/.test(r[0])) return;
     const setNum = Number(r[1]) || 1;
     if(setNum === 1 || !currentEx){
       currentEx = { name: r[0], muscle: r[6] || '', bodyweight: r[7] === 'Bodyweight', sets: [] };
@@ -3739,22 +3926,34 @@ function ingestFromSheetQuietly(){
 // bodyweight flags, per-set timing, and session duration.
 async function restoreFromSheet(){
   if(!userEmail) throw new Error('Not signed in');
+  await getValidToken(); // first, while still inside the tap that asked for this
+  return withSheetLock(restoreFromSheetLocked);
+}
+
+async function restoreFromSheetLocked(){
+  const nothing = { workouts: 0, weights: 0, muscles: 0 };
+  const who = userEmail;
+  if(!who) return nothing;
   const token = await getValidToken();
   if(!spreadsheetId) await ensureSpreadsheet();
 
-  const res = await fetch(
+  const res = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}` +
     `?fields=${encodeURIComponent('sheets(properties(title),data(rowData(values(formattedValue,effectiveValue,note))))')}`,
     { headers:{ Authorization:'Bearer '+token } }
   );
   if(!res.ok) throw new Error('Could not read spreadsheet (' + res.status + ')');
   const data = await res.json();
+  if(userEmail !== who) return nothing; // signed out / switched while loading
 
   // Flatten mergedIds too, not just the current top-level id — otherwise a
   // workout that was already folded into another day's entry (and so no
   // longer has an entry of its own) looks "new" again on every restore.
   const existingIds = new Set();
   history.forEach(h => (h.mergedIds && h.mergedIds.length ? h.mergedIds : [h.id]).forEach(id => existingIds.add(id)));
+  // Deleted here (even if the Sheet hasn't caught up yet) stays deleted.
+  loadList(K_DELETED_IDS).forEach(id => existingIds.add(id));
+  loadPendingDeletes().forEach(e => entryIds(e).forEach(id => existingIds.add(id)));
   const restored = [];
 
   // Body Weight is independent primary data (unlike Weekly/Monthly/Yearly
@@ -3763,6 +3962,7 @@ async function restoreFromSheet(){
   // touch what's already here" policy as workouts: only dates missing
   // locally get added, an existing local entry for a date always wins.
   const existingWeightDates = new Set(bodyweightLog.map(e => dateKey(new Date(e.date))));
+  loadList(K_BW_DELETED).forEach(k => existingWeightDates.add(k));
   let restoredWeightCount = 0;
   let musclesFilled = 0;
 
@@ -3847,8 +4047,11 @@ async function restoreFromSheet(){
     groups.forEach(g => {
       let rows = g.rows;
       let hh = 12, mm = 0;
-      const sepTime = rows[0] && /^—/.test(rows[0][0]) ? parseSeparatorTime(rows[0][0]) : null;
-      if(sepTime){ hh = sepTime.hours; mm = sepTime.minutes; rows = rows.slice(1); }
+      if(rows[0] && /^—/.test(rows[0][0])){
+        const sepTime = parseSeparatorTime(rows[0][0]);
+        if(sepTime){ hh = sepTime.hours; mm = sepTime.minutes; }
+        rows = rows.slice(1);
+      }
 
       const exercises = isNewFormat ? exercisesFromNewFormatRows(rows) : exercisesFromOldFormatRows(rows);
 
@@ -3873,23 +4076,25 @@ async function restoreFromSheet(){
       const entryDate = new Date(dateParts.year, dateParts.month, dateParts.day, hh, mm);
       const durationMs = durationAssigned ? 0 : tabDurationMs;
       durationAssigned = true;
-      restored.push({ id: g.workoutId, mergedIds: [g.workoutId], date: entryDate.toISOString(), durationMs, exercises, synced: true });
+      restored.push({ id: g.workoutId, mergedIds: [g.workoutId], date: entryDate.toISOString(), durationMs, exercises, synced: true, tabDurationMs });
       existingIds.add(g.workoutId);
     });
   });
 
-  if(restored.length){
-    history = mergeHistoryByDay(history.concat(restored));
+  const incoming = dropAlreadyPresent(restored);
+  if(restored.length) saveHistory(); // ids/durations may have been folded in above
+  if(incoming.length){
+    history = mergeHistoryByDay(history.concat(incoming));
     saveHistory();
-    restored.forEach(entry => entry.exercises.forEach(ex => rememberExercise(ex.name, ex.muscle, ex.bodyweight)));
-    renderHistory();
+    incoming.forEach(entry => entry.exercises.forEach(ex => rememberExercise(ex.name, ex.muscle, ex.bodyweight)));
+    renderHistoryUnlessEditing();
     renderCalendar();
     renderProgress();
     renderAttendance();
   }
   if(musclesFilled){
     saveHistory();
-    renderHistory();
+    renderHistoryUnlessEditing();
     renderCalendar();
     renderProgress();
   }
@@ -3897,7 +4102,42 @@ async function restoreFromSheet(){
     saveBodyweightLog();
     renderBodyweight();
   }
-  return { workouts: restored.length, weights: restoredWeightCount, muscles: musclesFilled };
+  return { workouts: incoming.length, weights: restoredWeightCount, muscles: musclesFilled };
+}
+
+// A day this device already has can come back from the Sheet under an id it
+// doesn't know (another device re-uploaded the merged day). Anything identical
+// to what's already here is not added a second time.
+function exerciseSignature(ex){
+  return JSON.stringify([ex.name.trim().toLowerCase(), ex.sets.map(s => setStages(s).map(st => [String(st.reps), String(st.weight)]))]);
+}
+function dropAlreadyPresent(restored){
+  const available = new Map(); // day -> signature counts already on this device
+  const incoming = [];
+  restored.forEach(entry => {
+    const day = dateKey(new Date(entry.date));
+    const local = history.find(h => dateKey(new Date(h.date)) === day);
+    const dayDuration = entry.tabDurationMs || 0;
+    delete entry.tabDurationMs;
+    if(!local){ incoming.push(entry); return; }
+    if(!available.has(day)){
+      const counts = new Map();
+      local.exercises.forEach(ex => { const k = exerciseSignature(ex); counts.set(k, (counts.get(k) || 0) + 1); });
+      available.set(day, counts);
+    }
+    const counts = available.get(day);
+    entry.exercises = entry.exercises.filter(ex => {
+      const k = exerciseSignature(ex);
+      if(counts.get(k) > 0){ counts.set(k, counts.get(k) - 1); return false; }
+      return true;
+    });
+    // The Sheet's duration is the day's total, so take the larger — don't add.
+    local.durationMs = Math.max(local.durationMs || 0, dayDuration);
+    entry.durationMs = 0;
+    if(entry.exercises.length) incoming.push(entry);
+    else local.mergedIds = entryIds(local).concat(entry.mergedIds);
+  });
+  return incoming;
 }
 
 // ---------- Attendance Sheets sync (Weekly Progress / Monthly Progress tabs) ----------
@@ -3910,7 +4150,7 @@ async function ensureAggregateSheet(token, title, headers){
   if(!sheetMetaCache) await loadSheetMeta(token);
   if(sheetMetaCache[title] != null) return sheetMetaCache[title];
 
-  const addRes = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  const addRes = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests:[ { addSheet:{ properties:{ title, gridProperties:{ frozenRowCount:1 } } } } ] })
@@ -3921,13 +4161,13 @@ async function ensureAggregateSheet(token, title, headers){
 
   const endCol = String.fromCharCode(65 + headers.length - 1);
   const headerRange = `'${title}'!A1:${endCol}1`;
-  const headerRes = await fetch(
+  const headerRes = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(headerRange)}?valueInputOption=USER_ENTERED`,
     { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values:[headers] }) }
   );
   if(!headerRes.ok) throw new Error('Failed to write header for "' + title + '" (' + headerRes.status + ')');
 
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+  await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
     method:'POST',
     headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' },
     body: JSON.stringify({ requests:[ {
@@ -3947,12 +4187,13 @@ async function ensureAggregateSheet(token, title, headers){
 async function overwriteAggregateSheet(token, title, rows, colCount){
   const endCol = String.fromCharCode(65 + colCount - 1);
   const clearRange = `'${title}'!A2:${endCol}5000`;
-  await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(clearRange)}:clear`, {
+  const clearRes = await gfetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(clearRange)}:clear`, {
     method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }
   });
+  if(!clearRes.ok) throw new Error('Failed to clear "' + title + '" (' + clearRes.status + ')');
   if(rows.length === 0) return;
   const writeRange = `'${title}'!A2:${endCol}${rows.length + 1}`;
-  const writeRes = await fetch(
+  const writeRes = await gfetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(writeRange)}?valueInputOption=USER_ENTERED`,
     { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values: rows }) }
   );
@@ -3993,15 +4234,98 @@ async function syncAttendanceSheets(token){
 // store it as literal text ("2026-08-16") instead of auto-converting it to
 // a date serial — restore parses that text back directly, so it never
 // depends on the spreadsheet's locale/date-display settings.
+// It MERGES before writing: entries only in the Sheet (another device, or a
+// cleared phone) are brought in first, so a sync can never erase them. This
+// device wins where both have the same date, and dates deleted here are
+// removed. Rows are written before the leftover ones are cleared, so a failed
+// request never leaves the tab empty.
+function parseSheetDate(value){
+  if(typeof value === 'number'){ // typed by hand as a real date
+    const d = new Date(Date.UTC(1899, 11, 30) + value * 86400000);
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
+  }
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null;
+}
 async function syncBodyweightSheet(token){
   await ensureAggregateSheet(token, 'Body Weight', ['Date', 'Weight (KG)']);
+  const readRes = await gfetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent("'Body Weight'!A2:B5000")}?valueRenderOption=UNFORMATTED_VALUE`,
+    { headers:{ Authorization:'Bearer '+token } }
+  );
+  if(!readRes.ok) throw new Error('Could not read Body Weight (' + readRes.status + ')');
+  const sheetRows = ((await readRes.json()).values) || [];
+
+  const deleted = new Set(loadList(K_BW_DELETED));
+  const have = new Set(bodyweightLog.map(e => dateKey(new Date(e.date))));
+  const unrecognised = []; // something typed by hand — kept, not thrown away
+  let added = 0;
+  sheetRows.forEach(row => {
+    if(!row.length || row.every(c => c === '')) return;
+    const day = parseSheetDate(row[0]);
+    const weight = parseFloat(row[1]);
+    if(!day || !(weight > 0)){ unrecognised.push([row[0] ?? '', row[1] ?? '']); return; }
+    if(have.has(day) || deleted.has(day)) return;
+    const [y, m, d] = day.split('-').map(Number);
+    bodyweightLog.push({ id: uid(), date: new Date(y, m - 1, d, 12).toISOString(), weight });
+    have.add(day);
+    added++;
+  });
+  if(added){ saveBodyweightLog(); renderBodyweight(); }
+
   const rows = [...bodyweightLog]
     .sort((a, b) => new Date(a.date) - new Date(b.date))
-    .map(e => [ "'" + sheetDateStr(new Date(e.date)), e.weight ]);
-  await overwriteAggregateSheet(token, 'Body Weight', rows, 2);
+    .map(e => [ "'" + sheetDateStr(new Date(e.date)), e.weight ])
+    .concat(unrecognised);
+  const same = rows.length === sheetRows.length && rows.every((r, i) =>
+    String(r[0]).replace(/^'/, '') === String(sheetRows[i][0] ?? '') && String(r[1]) === String(sheetRows[i][1] ?? ''));
+  if(same) return;
+
+  if(rows.length){
+    const writeRes = await gfetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'Body Weight'!A2:B${rows.length + 1}`)}?valueInputOption=USER_ENTERED`,
+      { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values: rows }) }
+    );
+    if(!writeRes.ok) throw new Error('Failed to write "Body Weight" (' + writeRes.status + ')');
+  }
+  if(sheetRows.length > rows.length){
+    const clearRes = await gfetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'Body Weight'!A${rows.length + 2}:B5000`)}:clear`,
+      { method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' } }
+    );
+    if(!clearRes.ok) throw new Error('Failed to tidy "Body Weight" (' + clearRes.status + ')');
+  }
 }
 
-async function syncAll(showAlerts){
+// Only one sync runs at a time. Asking again while one is running doesn't
+// start a second (which would write the same rows twice) — it runs once more
+// afterwards, picking up whatever changed.
+let syncInFlight = null;
+let syncQueued = false;
+let syncQueuedAlerts = false;
+function syncAll(showAlerts){
+  if(syncInFlight){
+    syncQueued = true;
+    syncQueuedAlerts = syncQueuedAlerts || !!showAlerts;
+    return syncInFlight;
+  }
+  syncInFlight = (async () => {
+    let alerts = showAlerts;
+    do {
+      syncQueued = false;
+      await runSync(alerts);
+      alerts = syncQueuedAlerts; syncQueuedAlerts = false;
+    } while(syncQueued);
+  })().finally(() => { syncInFlight = null; });
+  return syncInFlight;
+}
+
+let rateRetryTimer = null;
+function retrySyncLater(){
+  clearTimeout(rateRetryTimer);
+  rateRetryTimer = setTimeout(() => { if(userEmail && tokenLive()) syncAll(false); }, 65000);
+}
+
+async function runSync(showAlerts){
   const hasClientId = !!localStorage.getItem(K_CLIENT_ID);
   if(!hasClientId){
     if(showAlerts) alert('Add your Google Client ID in Settings first.');
@@ -4011,45 +4335,62 @@ async function syncAll(showAlerts){
     if(showAlerts) alert('Sign in with Google in Settings first.');
     return;
   }
-  const pending = history.filter(h => !h.synced);
   try{
-    const token = await getValidToken();
-    if(!spreadsheetId) await ensureSpreadsheet();
-    let failed = 0;
-    for(const entry of pending){
-      try{ await resyncEntryToSheet(token, entry); entry.synced = true; }
-      catch(e){ failed++; }
-    }
-    if(pending.length){
-      saveHistory();
-      renderHistory();
-    }
-
-    // Best-effort: rebuild the weekly/monthly summary tabs from current
-    // history. Runs even when every workout was already synced, since the
-    // attendance tabs can still be stale (or not created yet). Failure here
-    // shouldn't fail the whole sync — the workouts above already synced
-    // fine, and the next sync retries this.
-    try{ await syncAttendanceSheets(token); } catch(e){ /* retried next sync */ }
-    try{ await syncBodyweightSheet(token); } catch(e){ /* retried next sync */ }
-    try{ await syncDisplayNameToSheet(token); } catch(e){ /* retried next sync */ }
-    try{ await syncWeightUnitToSheet(token); } catch(e){ /* retried next sync */ }
-    // Catches any date tab that migrateAllDateSheets already covered at
-    // sign-in wouldn't reach again — cheap no-op per tab once migrated
-    // (a single header read), so running it on every sync costs little.
-    try{ await migrateAllDateSheets(token); } catch(e){ /* retried next sync */ }
-
-    refreshSyncBadge();
-    if(showAlerts){
-      if(failed === 0) setSyncStatus('ok', pending.length ? 'Synced successfully.' : 'Already up to date.');
-      else setSyncStatus('err', `${failed} entr${failed===1?'y':'ies'} failed to sync.`);
-    }
+    await getValidToken(); // first, while still inside the tap that asked for this
+    await withSheetLock(() => syncLocked(showAlerts));
   } catch(err){
+    if(isRateLimit(err)) retrySyncLater();
     if(showAlerts){
       setSyncStatus('err', isAuthError(err)
         ? 'Couldn\'t reach Google just now — tap "Reconnect sync" in Settings, then try again. Your data is safe on this device.'
+        : isRateLimit(err) ? 'Google is busy right now — this will retry by itself in about a minute.'
         : 'Sync failed: ' + err.message);
     }
+  }
+}
+
+async function syncLocked(showAlerts){
+  const who = userEmail;
+  if(!who) return;
+  const token = await getValidToken();
+  if(!spreadsheetId) await ensureSpreadsheet();
+  await processPendingDeletesLocked();
+
+  const pending = history.filter(h => !h.synced);
+  let failed = 0;
+  for(const entry of pending){
+    if(userEmail !== who) return;
+    if(!history.includes(entry)) continue; // deleted while we were busy
+    const rev = entry.rev || 0;
+    try{
+      await resyncEntryToSheet(token, entry);
+      if((entry.rev || 0) === rev) entry.synced = true;
+      else syncQueued = true; // changed while uploading — send the new version too
+    } catch(e){
+      if(isRateLimit(e)) throw e; // stop hammering; retried in a minute
+      failed++;
+    }
+    saveHistory();
+  }
+  if(pending.length) renderHistoryUnlessEditing();
+  if(userEmail !== who) return;
+
+  // Best-effort: the summary tabs and settings. Failure here shouldn't fail the
+  // whole sync — the workouts above already synced, and the next sync retries.
+  // A device with no history never blanks the summary tabs.
+  const steps = [];
+  if(history.length) steps.push(syncAttendanceSheets);
+  steps.push(syncBodyweightSheet, syncDisplayNameToSheet, syncWeightUnitToSheet, migrateAllDateSheets);
+  for(const step of steps){
+    if(userEmail !== who) return;
+    try{ await step(token); }
+    catch(e){ if(isRateLimit(e)){ retrySyncLater(); break; } /* retried next sync */ }
+  }
+
+  refreshSyncBadge();
+  if(showAlerts){
+    if(failed === 0) setSyncStatus('ok', pending.length ? 'Synced successfully.' : 'Already up to date.');
+    else setSyncStatus('err', `${failed} entr${failed===1?'y':'ies'} failed to sync.`);
   }
 }
 sheetSyncNow.addEventListener('click', () => syncAll(true));
@@ -4073,12 +4414,21 @@ restoreFromSheetBtn.addEventListener('click', async () => {
   }
 });
 
-// GIS script loads async; poll briefly until it's ready, then wire up the token client.
+// Google's script loads on its own schedule — on a slow connection well after
+// the app has started. Keep checking (often at first, then every few seconds)
+// instead of giving up, or sync would stay off until the next reload.
 (function waitForGis(tries){
   if(window.google && google.accounts && google.accounts.oauth2){ initTokenClientIfReady(); return; }
-  if(tries <= 0) return;
-  setTimeout(() => waitForGis(tries - 1), 200);
-})(25);
+  setTimeout(() => waitForGis(tries + 1), tries < 25 ? 200 : 3000);
+})(0);
+// Opened offline, the script never downloaded at all — fetch it when back online.
+window.addEventListener('online', () => {
+  if(window.google && google.accounts && google.accounts.oauth2) return;
+  const script = document.createElement('script');
+  script.src = 'https://accounts.google.com/gsi/client';
+  script.async = true;
+  document.head.appendChild(script);
+});
 
 // ---------- Service worker (installable PWA) ----------
 if('serviceWorker' in navigator){

@@ -87,8 +87,8 @@ resistance get their own toggle. Check **Bodyweight Exercise** on any
 exercise and its weight field relabels to **Added Weight** — for sets
 where you're not adding anything extra, just leave it blank.
 
-Because Gym Log doesn't track your body weight itself (see **Future
-Ideas** below), a bodyweight set with no added weight counts its reps
+Because Gym Log doesn't add your body weight (see **Body Weight** below)
+into set totals, a bodyweight set with no added weight counts its reps
 directly as its training load, so it still shows up meaningfully in
 Progress and Attendance instead of contributing zero. A set with added
 weight (e.g. a weighted pull-up) uses the normal reps × weight math on
@@ -113,7 +113,15 @@ note under it says so) — but only if it's sitting untouched at 00:00:00, so a
 stopwatch you've started, paused or reset yourself is never overridden. When
 you save the workout it stops and its time is stored with the workout, so a
 forgotten Stop never loses the session length. Pressing Start / Stop / Reset
-yourself always works exactly as before.
+yourself always works exactly as before. If the stopwatch started itself and
+you then remove the only thing you logged, it resets itself too. If a session
+shows more than 4 hours, the final check points it out.
+
+### ⚙️ Weight Unit (kg / lb)
+
+Pick it in **Settings**, signed in or not. It's a label: **changing it does not
+convert the numbers you already logged**, so if you have any data the app asks
+you to confirm first.
 
 ### ⏲ Per-Set Timing
 
@@ -196,7 +204,12 @@ If you:
 
 the information is merged into that day's workout instead of creating unnecessary duplicate history entries.
 
-Saved workouts can also be edited from history.
+Saved workouts can also be edited from history. An edit is saved on your device
+immediately, even offline, and reaches your Sheet on the next sync. A background
+sync never discards an edit you're in the middle of making.
+
+**Deleted workouts stay deleted.** The app remembers what you deleted, so it
+isn't pulled back in from the Sheet, even if you deleted it while offline.
 
 The list pages one calendar week at a time (same Monday-start week used
 throughout the app), defaulting to whichever week your most recent workout
@@ -245,6 +258,8 @@ just the picture.
 
 A few things worth knowing:
 
+- **One point per day per exercise.** If you log the same exercise twice in a
+  day, both are added together.
 - **Two sessions minimum.** An exercise you've only logged once has nothing
   to compare against yet, so it won't appear in the picker until you log it
   again.
@@ -395,6 +410,8 @@ someone wants, so the chart, arrows, and log rows only ever say "up,"
 "down," or "stable" (±2%, same threshold as everywhere else in the app),
 never implying either direction is good or bad.
 
+Tap the **✕** beside an entry to delete it (you'll be asked to confirm).
+
 A couple of things worth knowing:
 
 - **Fully synced to Google Sheets**, same as workouts and Attendance — every
@@ -408,6 +425,10 @@ A couple of things worth knowing:
   date on this device, that value wins — restore only adds entries for
   dates you don't already have here, same "never touch what's already
   saved" policy workouts follow.
+- **Sync reads the tab before writing it**, so weights that are only in the
+  Sheet are kept, and rows you typed there yourself are left in place.
+- **Each Google account has its own weight log** on a shared device, the same
+  as workouts.
 - **Independent of your workout weight unit setting** in name only — it
   reads the same kg/lb preference from Settings, so switching units there
   relabels Body Weight too.
@@ -636,6 +657,10 @@ each exercise boundary.
 Workout duration is stored separately (`Duration` in column J of the tab) so
 it can also be restored on another device.
 
+Values are written exactly as typed, so a drop set like `12/10/8` stays text and
+is never turned into a date by Sheets. Plain reps and weights are stored as
+numbers. Your own tabs, with names that aren't dates, are never rewritten.
+
 ### Existing data migrates automatically
 
 Gym Log used to store one row per **exercise**, with every set's reps and
@@ -695,9 +720,10 @@ The `Body Weight` tab holds one row per logged day:
 | 2026-08-10 | 75.2 |
 | 2026-08-12 | 74.5 |
 
-Like the three tabs above, it's fully rewritten each sync from your local
-weight log — but unlike them, it **is** read back on restore, since body
-weight isn't derived from anything else the way Weekly/Monthly/Yearly
+Unlike the three tabs above, it is merged rather than simply rewritten: each
+sync reads it first, adds anything the device is missing, then writes the
+combined list (only if something changed). It is also read back on restore,
+since body weight isn't derived from anything else the way Weekly/Monthly/Yearly
 Progress are. The `Date` column is written as literal text (not a Sheets
 date value) specifically so restoring never depends on the spreadsheet's
 locale or date-display settings.
@@ -727,6 +753,20 @@ When a workout is edited, its Sheet representation can be safely replaced rather
 
 The app also tracks workout IDs that were merged into a same-day history record so old IDs do not get resurrected repeatedly during restore.
 
+How sync protects your data:
+
+- Everything is saved on the device **first**; Google is updated afterwards.
+- Only one sync runs at a time. Anything saved while one is running is picked up
+  by a follow-up run, so it isn't marked **Synced** before it is uploaded.
+- At launch it reads from the Sheet before writing to it.
+- If Google says "too many requests", it waits and retries. Entries stay
+  **Pending** until they upload.
+- A new spreadsheet is created only when none exists. A temporary Google error
+  never creates a second one.
+
+Limitation: editing the same workout on two devices does not merge the edits.
+Use one device at a time.
+
 ---
 
 ## ♻️ Restore From Google Sheets
@@ -745,7 +785,7 @@ Restore
 Local Gym Log history + Body Weight log
 ```
 
-Restore is designed to avoid adding the same workout — or the same day's weight entry — repeatedly if it already exists locally.
+Restore is designed to avoid adding the same workout — or the same day's weight entry — repeatedly if it already exists locally. Things you deleted are not restored.
 
 ---
 
@@ -1123,7 +1163,7 @@ The current focus is:
 - Weekly and monthly attendance and training-load tracking
 - A personal touch (display name) that follows your account
 - Drop sets, bodyweight exercises, and per-set/rest timing — each optional
-- A persistent, 3-hour signed-in session
+- Staying signed in until you sign out
 - Google Sheets backup
 - Restore capability
 - Duplicate-safe synchronization
@@ -1146,8 +1186,6 @@ Possible future improvements still on the table:
   next session, not just a trend after the fact)
 - Workout templates (e.g. Push / Pull / Legs)
 - RPE / RIR tracking
-- Body-weight tracking over time (your own weight on the scale — distinct
-  from bodyweight *exercises*, which Gym Log already tracks)
 - Per-exercise and per-workout notes
 
 The goal is to add these features without sacrificing the simplicity and speed of the current app.
