@@ -72,7 +72,15 @@ if you never use them.
 Notes show in the final check, History and the Calendar day view, can be added or
 changed later with **Edit**, and History search finds them. If you already saved
 today's workout, you can add a day note and save again without logging new sets.
-A day with no workout can't have a note.
+
+**Rest day notes** ("was sick", "travelling") are optional too. Tap any past day
+or today in the **Calendar** and choose **+ Add note**, or type today's note and
+tap **Save Workout** with nothing logged — you'll be asked to save it as a rest
+day note. They appear in History marked **Rest day**, can be edited or deleted
+there, and show as ✎ in the Calendar. They never count as a workout in
+attendance, progress or load. If you do train that day after all, the note moves
+to the workout's day note. In your Sheet they're kept in a **Rest Day Notes**
+tab.
 
 They sync to your Sheet in the date tab, under **Exercise Note** (column L) and
 **Day Note** (column M), and come back when you restore. As with everything else,
@@ -635,6 +643,7 @@ Gym Log Data
 ├── Monthly Progress
 ├── Yearly Progress
 ├── Body Weight
+├── Rest Day Notes      (appears once you write one)
 ├── 6 Aug 2026
 ├── 7 Aug 2026
 ├── 8 Aug 2026
