@@ -137,6 +137,7 @@ const timerDisplay = document.getElementById('timerDisplay');
 const timerToggleBtn = document.getElementById('timerToggleBtn');
 const timerSaveBtn = document.getElementById('timerSaveBtn');
 const timerResetBtn = document.getElementById('timerResetBtn');
+const timerNote = document.getElementById('timerNote');
 
 function fmt(ms){
   const total = Math.floor(ms/1000);
@@ -166,6 +167,9 @@ function renderTimer(){
   timerDisplay.classList.toggle('running', timer.running);
   timerToggleBtn.textContent = timer.running ? 'Stop' : 'Start';
   timerToggleBtn.className = timer.running ? 'btn-stop' : 'btn-primary';
+  const showNote = !!(timer.running && timer.auto);
+  timerNote.style.display = showNote ? 'block' : 'none';
+  if(showNote) timerNote.textContent = 'Started automatically when you logged your first set — it stops and saves when you save the workout.';
 }
 timerToggleBtn.addEventListener('click', () => {
   if(timer.running){
@@ -173,6 +177,7 @@ timerToggleBtn.addEventListener('click', () => {
   } else {
     timer.running = true; timer.startedAt = Date.now();
   }
+  timer.auto = false; // any manual press means the user is driving it
   saveTimer(); renderTimer();
 });
 timerResetBtn.addEventListener('click', () => {
@@ -409,20 +414,20 @@ function renderTodayLoadSummary(){
 }
 
 function addExercise(focus){
-  const ex = { id: uid(), name:'', muscle:'', sets:[{reps:'', weight:''}] };
+  const ex = { id: uid(), name:'', muscle:'', sets:[newSet()] };
   current.exercises.push(ex);
   saveCurrent();
   renderExercises(focus ? ex.id : null);
 }
 function addSet(exId){
   const ex = current.exercises.find(e => e.id === exId);
-  ex.sets.push({reps:'', weight:''});
+  ex.sets.push(newSet());
   saveCurrent(); renderExercises();
 }
 function removeSet(exId, idx){
   const ex = current.exercises.find(e => e.id === exId);
   ex.sets.splice(idx,1);
-  if(ex.sets.length === 0) ex.sets.push({reps:'', weight:''});
+  if(ex.sets.length === 0) ex.sets.push(newSet());
   saveCurrent(); renderExercises();
 }
 
@@ -480,10 +485,10 @@ function startSetTimer(exercises, exIdx, idx){
     if(otherSet.timerRunning && !(oExIdx === exIdx && oIdx === idx)) stopSetTimer(exercises, oExIdx, oIdx);
   }));
   const set = exercises[exIdx].sets[idx];
-  const prev = prevSetInWorkout(exercises, exIdx, idx);
-  if(prev && prev.endedAt != null && set.restBeforeMs == null){
-    set.restBeforeMs = Date.now() - prev.endedAt;
-  }
+  // The first Start press is the true start of the set — it ends the rest
+  // before it, overriding the moment the row was added. (Rest itself is
+  // derived, see autoRestMs, never captured here.)
+  if(!set.startedAt) set.startedAt = Date.now();
   set.timerRunning = true;
   set.timerStartedAt = Date.now();
 }
@@ -496,24 +501,99 @@ function stopSetTimer(exercises, exIdx, idx){
   set.timerStartedAt = null;
 }
 
-// While no set is currently running, the very next set that hasn't been
-// timed yet is "resting" — this finds it (in workout order) so a live
-// countdown can be shown there. Returns null the instant any set is
-// running (rest is over) or once nothing is left untimed.
+// ---- Automatic rest (and optional automatic set time) ----------------------
+// Rest is always timed, with no button to press: a set is "done" the moment
+// its reps are written down (loggedAt — or the moment its manual timer was
+// stopped), and the rest ends when the next set or exercise is added
+// (addedAt — or the moment its manual timer was started). Set time is the
+// mirror image: from that start to the reps being written. Both are
+// derived from those timestamps rather than stored, so removing or editing
+// sets can never leave a stale number behind.
+//
+// Sanity caps: a rest longer than an hour, or an automatic set longer than
+// five minutes, almost certainly means a row was added early / the phone
+// was put down — those are dropped rather than recorded as nonsense. The
+// first set of a workout never gets an automatic set time (its row may have
+// been sitting there long before the set was actually done); manual Start
+// Set still works for it.
+const MAX_REST_MS = 60 * 60 * 1000;
+const MAX_AUTO_SET_MS = 5 * 60 * 1000;
+const K_AUTO_SET_TIME = 'gymlog_auto_set_time';
+function autoSetTimeEnabled(){ return localStorage.getItem(K_AUTO_SET_TIME) !== '0'; }
+
+function newSet(){ return { reps:'', weight:'', addedAt: Date.now() }; }
+
+function setStartMoment(set){ return set.startedAt || set.addedAt || null; }
+function setEndMoment(set){
+  if(set.timerRunning) return null;
+  if(set.endedAt != null) return set.endedAt;
+  return set.loggedAt || null;
+}
+
+function autoRestMs(exercises, exIdx, idx){
+  const set = exercises[exIdx].sets[idx];
+  const prev = prevSetInWorkout(exercises, exIdx, idx);
+  if(!prev) return null;
+  const end = setEndMoment(prev), start = setStartMoment(set);
+  if(end == null || start == null) return null;
+  const d = start - end;
+  return d > 0 && d <= MAX_REST_MS ? d : null;
+}
+function autoSetMs(exercises, exIdx, idx){
+  if(!autoSetTimeEnabled()) return null;
+  const set = exercises[exIdx].sets[idx];
+  if(set.skipAutoTime || set.setDurationMs || set.timerRunning) return null;
+  if(!prevSetInWorkout(exercises, exIdx, idx)) return null;
+  const start = setStartMoment(set), end = set.loggedAt;
+  if(start == null || end == null) return null;
+  const d = end - start;
+  return d > 0 && d <= MAX_AUTO_SET_MS ? d : null;
+}
+// Older drafts (saved before this existed) only have a stored restBeforeMs.
+function effectiveRestMs(exercises, exIdx, idx){
+  const auto = autoRestMs(exercises, exIdx, idx);
+  if(auto != null) return auto;
+  const stored = exercises[exIdx].sets[idx].restBeforeMs;
+  return stored != null ? stored : null;
+}
+
+function isLastSetInWorkout(exercises, exIdx, idx){
+  return exIdx === exercises.length - 1 && idx === exercises[exIdx].sets.length - 1;
+}
+
+// Called whenever the reps/weight of a set in Today's Workout is edited.
+// Stamps the moment the set was written down (re-stamped on each edit while
+// it's still the newest set, so typing reps then weight counts as one
+// finish), un-stamps it if the reps are cleared, and starts the stopwatch
+// the first time any set gets logged.
+function noteSetEdited(exercises, exIdx, idx){
+  const set = exercises[exIdx].sets[idx];
+  if(set.reps === ''){ delete set.loggedAt; updateRestBanner(); return; }
+  const anyOtherLogged = exercises.some((ex, i) => ex.sets.some((x, j) => !(i === exIdx && j === idx) && x.reps !== ''));
+  if(!set.loggedAt || isLastSetInWorkout(exercises, exIdx, idx)) set.loggedAt = Date.now();
+  if(!anyOtherLogged) autoStartStopwatch();
+  updateRestBanner();
+}
+
+// In case you forgot to press Start: the first logged set starts the
+// session stopwatch — but only if it's sitting untouched at 00:00:00, so a
+// stopwatch you've deliberately started, paused or reset is left alone.
+function autoStartStopwatch(){
+  if(timer.running || timer.elapsedMs > 0) return;
+  timer.running = true; timer.startedAt = Date.now(); timer.auto = true;
+  saveTimer(); renderTimer();
+}
+
+// Resting = the newest set in the workout has been written down and nothing
+// has been added after it yet. Returns when that rest began.
 function findRestingTarget(exercises){
   const flat = [];
   exercises.forEach((ex, exIdx) => ex.sets.forEach((set, idx) => flat.push({ exIdx, idx, set })));
-  if(flat.some(f => f.set.timerRunning)) return null;
-  let lastEnded = null;
-  flat.forEach(f => {
-    if(f.set.endedAt != null && (!lastEnded || f.set.endedAt > lastEnded.set.endedAt)) lastEnded = f;
-  });
-  if(!lastEnded) return null;
-  const next = flat[flat.indexOf(lastEnded) + 1];
-  if(next && !next.set.timerRunning && next.set.setDurationMs == null){
-    return { exIdx: next.exIdx, idx: next.idx, since: lastEnded.set.endedAt };
-  }
-  return null;
+  if(!flat.length || flat.some(f => f.set.timerRunning)) return null;
+  const last = flat[flat.length - 1];
+  const end = setEndMoment(last.set);
+  if(end == null || Date.now() - end > MAX_REST_MS) return null;
+  return { exIdx: last.exIdx, idx: last.idx, since: end };
 }
 
 // The one previously-timed-and-stopped set (if any) that's still allowed to
@@ -542,6 +622,43 @@ function exerciseTimingSummary(ex){
     if(s.restBeforeMs){ restTimeMs += s.restBeforeMs; any = true; }
   });
   return any ? { setTimeMs, restTimeMs } : null;
+}
+// Same summary for the unsaved draft, using the derived (automatic) values.
+function draftTimingSummary(exercises, exIdx){
+  let setTimeMs = 0, restTimeMs = 0, any = false;
+  exercises[exIdx].sets.forEach((s, idx) => {
+    const sm = s.setDurationMs || autoSetMs(exercises, exIdx, idx) || 0;
+    const rm = effectiveRestMs(exercises, exIdx, idx) || 0;
+    if(sm){ setTimeMs += sm; any = true; }
+    if(rm){ restTimeMs += rm; any = true; }
+  });
+  return any ? { setTimeMs, restTimeMs } : null;
+}
+
+// What Save Workout will actually store: every set with reps/weight, with
+// the automatic rest / set time written in. Built on a copy — the draft
+// itself is never changed, so backing out of the review leaves it exactly
+// as it was.
+function buildDraftForSave(){
+  const src = current.exercises;
+  return src.map((ex, exIdx) => ({
+    name: sanitizeText(ex.name || 'Unnamed exercise').trim() || 'Unnamed exercise',
+    muscle: ex.muscle || '',
+    bodyweight: !!ex.bodyweight,
+    sets: ex.sets
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => s.reps !== '' || s.weight !== '')
+      .map(({ s, idx }) => {
+        const clean = cleanSetForSave(s);
+        const rest = effectiveRestMs(src, exIdx, idx);
+        if(rest != null) clean.restBeforeMs = rest;
+        if(!clean.setDurationMs){
+          const auto = autoSetMs(src, exIdx, idx);
+          if(auto != null) clean.setDurationMs = auto;
+        }
+        return clean;
+      })
+  })).filter(ex => ex.sets.length > 0);
 }
 
 // Normalizes one set for saving: numbers instead of input strings, drops
@@ -583,9 +700,44 @@ setInterval(() => {
       entry.el.textContent = fmtShort(setElapsed(entry.set));
     } else if(entry.type === 'resting'){
       entry.el.textContent = 'Resting ' + fmtShort(Date.now() - entry.since);
+    } else if(entry.type === 'autoset'){
+      if(entry.set.loggedAt) entry.el.textContent = 'Set ' + fmtShort(Math.max(0, entry.set.loggedAt - entry.since));
+      else if(Date.now() - entry.since <= MAX_AUTO_SET_MS) entry.el.textContent = 'Set ' + fmtShort(Date.now() - entry.since);
     }
   });
 }, 1000);
+const restBanner = document.getElementById('restBanner');
+const restBannerTime = document.getElementById('restBannerTime');
+function updateRestBanner(){
+  const t = findRestingTarget(current.exercises);
+  if(!t){ restBanner.style.display = 'none'; liveSetTimerEls.delete('restBanner'); return; }
+  restBanner.style.display = 'block';
+  restBannerTime.textContent = 'Resting ' + fmtShort(Date.now() - t.since);
+  liveSetTimerEls.set('restBanner', { type:'resting', el: restBannerTime, since: t.since });
+}
+
+// The automatic set-time chip on a set: live while the set is in progress,
+// final once its reps are written, with a ✕ to skip recording it.
+function appendAutoSetChip(tools, exId, exercises, exIdx, idx, set, onMutate, onRerender){
+  if(!autoSetTimeEnabled() || set.skipAutoTime || set.timerRunning || set.setDurationMs) return;
+  if(!prevSetInWorkout(exercises, exIdx, idx)) return;
+  const start = setStartMoment(set);
+  if(start == null) return;
+  const done = autoSetMs(exercises, exIdx, idx);
+  const live = done == null && set.loggedAt == null && Date.now() - start <= MAX_AUTO_SET_MS;
+  if(done == null && !live) return;
+  const chip = document.createElement('span');
+  chip.className = 'set-timer-live set-timer-auto';
+  chip.textContent = 'Set ' + fmtShort(done != null ? done : Date.now() - start);
+  tools.appendChild(chip);
+  if(live) liveSetTimerEls.set(exId + ':' + idx + ':auto', { type:'autoset', el: chip, set, since: start });
+  const skip = document.createElement('button');
+  skip.type = 'button'; skip.className = 'set-skip-btn'; skip.textContent = '✕';
+  skip.setAttribute('aria-label', 'Skip set time for this set');
+  skip.addEventListener('click', () => { set.skipAutoTime = true; onMutate(); onRerender(); });
+  tools.appendChild(skip);
+}
+
 function removeExercise(exId){
   current.exercises = current.exercises.filter(e => e.id !== exId);
   saveCurrent(); renderExercises();
@@ -601,7 +753,7 @@ function inputMode(input){ input.setAttribute('inputmode','decimal'); input.setA
 // tracking needs to look at the previous set even when that's in a
 // different exercise.
 function buildSetRow(exercises, exIdx, idx, card, opts){
-  const { unit, showTimer, onMutate, onRerender, onRemoveSet, restingTarget, resumableTarget } = opts;
+  const { unit, showTimer, onMutate, onRerender, onRemoveSet, resumableTarget } = opts;
   const ex = exercises[exIdx];
   const set = ex.sets[idx];
 
@@ -614,7 +766,7 @@ function buildSetRow(exercises, exIdx, idx, card, opts){
   const repsLabel = document.createElement('label'); repsLabel.textContent = 'REPS';
   const repsInput = document.createElement('input'); repsInput.type = 'number'; inputMode(repsInput);
   repsInput.value = set.reps;
-  repsInput.addEventListener('input', e => { set.reps = e.target.value; onMutate(); });
+  repsInput.addEventListener('input', e => { set.reps = e.target.value; if(showTimer) noteSetEdited(exercises, exIdx, idx); onMutate(); });
   repsField.appendChild(repsLabel); repsField.appendChild(repsInput);
 
   const weightField = document.createElement('div'); weightField.className = 'set-field';
@@ -622,7 +774,7 @@ function buildSetRow(exercises, exIdx, idx, card, opts){
   weightLabel.textContent = (ex.bodyweight ? 'ADDED WEIGHT (' : 'WEIGHT (') + unit + ')';
   const weightInput = document.createElement('input'); weightInput.type = 'number'; inputMode(weightInput);
   weightInput.value = set.weight;
-  weightInput.addEventListener('input', e => { set.weight = e.target.value; onMutate(); });
+  weightInput.addEventListener('input', e => { set.weight = e.target.value; if(showTimer) noteSetEdited(exercises, exIdx, idx); onMutate(); });
   weightField.appendChild(weightLabel); weightField.appendChild(weightInput);
 
   const rm = document.createElement('button'); rm.className = 'remove-set'; rm.textContent = '✕';
@@ -679,18 +831,14 @@ function buildSetRow(exercises, exIdx, idx, card, opts){
         liveSetTimerEls.set(ex.id + ':' + idx + ':running', { type:'running', el: live, set });
       }
     }
-    if(set.restBeforeMs != null){
+    const restMs = effectiveRestMs(exercises, exIdx, idx);
+    if(restMs != null){
       const restEl = document.createElement('span');
       restEl.className = 'set-rest-readout';
-      restEl.textContent = 'Rest ' + fmtShort(set.restBeforeMs);
+      restEl.textContent = 'Rest ' + fmtShort(restMs);
       tools.appendChild(restEl);
-    } else if(restingTarget && restingTarget.exIdx === exIdx && restingTarget.idx === idx){
-      const restingEl = document.createElement('span');
-      restingEl.className = 'set-rest-live';
-      restingEl.textContent = 'Resting ' + fmtShort(Date.now() - restingTarget.since);
-      tools.appendChild(restingEl);
-      liveSetTimerEls.set(ex.id + ':' + idx + ':resting', { type:'resting', el: restingEl, since: restingTarget.since });
     }
+    appendAutoSetChip(tools, ex.id, exercises, exIdx, idx, set, onMutate, onRerender);
   }
   card.appendChild(tools);
 
@@ -706,14 +854,14 @@ function buildSetRow(exercises, exIdx, idx, card, opts){
       const dRepsLabel = document.createElement('label'); dRepsLabel.textContent = 'REPS';
       const dRepsInput = document.createElement('input'); dRepsInput.type = 'number'; inputMode(dRepsInput);
       dRepsInput.value = drop.reps;
-      dRepsInput.addEventListener('input', e => { drop.reps = e.target.value; onMutate(); });
+      dRepsInput.addEventListener('input', e => { drop.reps = e.target.value; if(showTimer) noteSetEdited(exercises, exIdx, idx); onMutate(); });
       dRepsField.appendChild(dRepsLabel); dRepsField.appendChild(dRepsInput);
 
       const dWeightField = document.createElement('div'); dWeightField.className = 'set-field';
       const dWeightLabel = document.createElement('label'); dWeightLabel.textContent = 'WEIGHT (' + unit + ')';
       const dWeightInput = document.createElement('input'); dWeightInput.type = 'number'; inputMode(dWeightInput);
       dWeightInput.value = drop.weight;
-      dWeightInput.addEventListener('input', e => { drop.weight = e.target.value; onMutate(); });
+      dWeightInput.addEventListener('input', e => { drop.weight = e.target.value; if(showTimer) noteSetEdited(exercises, exIdx, idx); onMutate(); });
       dWeightField.appendChild(dWeightLabel); dWeightField.appendChild(dWeightInput);
 
       const dRm = document.createElement('button'); dRm.className = 'remove-set'; dRm.textContent = '✕';
@@ -739,7 +887,6 @@ function renderExercises(focusId){
   const unit = getWeightUnit().toUpperCase();
   exerciseList.innerHTML = '';
   liveSetTimerEls.clear();
-  const restingTarget = findRestingTarget(current.exercises);
   const resumableTarget = findResumableTarget(current.exercises);
   current.exercises.forEach((ex, exIdx) => {
     const card = document.createElement('div');
@@ -811,7 +958,7 @@ function renderExercises(focusId){
 
     ex.sets.forEach((set, idx) => {
       buildSetRow(current.exercises, exIdx, idx, card, {
-        unit, showTimer: true, restingTarget, resumableTarget,
+        unit, showTimer: true, resumableTarget,
         onMutate: saveCurrent,
         onRerender: renderExercises,
         onRemoveSet: (i) => removeSet(ex.id, i)
@@ -824,7 +971,7 @@ function renderExercises(focusId){
     addSetBtn.addEventListener('click', () => addSet(ex.id));
     card.appendChild(addSetBtn);
 
-    const timing = exerciseTimingSummary(ex);
+    const timing = draftTimingSummary(current.exercises, exIdx);
     if(timing){
       const summary = document.createElement('div');
       summary.className = 'exercise-timing-summary';
@@ -835,38 +982,95 @@ function renderExercises(focusId){
     exerciseList.appendChild(card);
     if(focusId === ex.id) nameInput.focus();
   });
+  updateRestBanner();
   renderTodayLoadSummary();
 }
 
 addExerciseBtn.addEventListener('click', () => addExercise(true));
 
-saveWorkoutBtn.addEventListener('click', () => {
-  const cleanExercises = current.exercises
-    .map(ex => ({
-      name: sanitizeText(ex.name || 'Unnamed exercise').trim() || 'Unnamed exercise',
-      muscle: ex.muscle || '',
-      bodyweight: !!ex.bodyweight,
-      sets: cleanSetsForSave(ex.sets)
-    }))
-    .filter(ex => ex.sets.length > 0);
+// Save Workout opens a final check first: the complete workout as it will
+// be stored (including the automatic set / rest times) plus the session
+// time. Modify drops back to the editable list with nothing changed; Confirm
+// & Save is the real save — it also stops the stopwatch and stores its time
+// with the workout, so a forgotten Stop never loses the session length.
+const reviewOverlay = document.getElementById('reviewOverlay');
+const reviewMeta = document.getElementById('reviewMeta');
+const reviewNote = document.getElementById('reviewNote');
+const reviewBody = document.getElementById('reviewBody');
+const reviewModifyBtn = document.getElementById('reviewModifyBtn');
+const reviewConfirmBtn = document.getElementById('reviewConfirmBtn');
 
-  if(cleanExercises.length === 0){ alert('Log at least one set before saving.'); return; }
+function openWorkoutReview(clean){
+  const unit = getWeightUnit();
+  const sets = clean.reduce((n, ex) => n + ex.sets.length, 0);
+  const load = clean.reduce((sum, ex) => sum + computeSetVolume(ex.sets, ex.bodyweight), 0);
+  const elapsed = currentElapsed();
+  const lines = [
+    `${clean.length} exercise${clean.length === 1 ? '' : 's'} · ${sets} set${sets === 1 ? '' : 's'}` + (load > 0 ? ` · ${formatCompactLoad(load)} ${unit} load` : ''),
+    elapsed > 0 ? `Session time ${fmt(elapsed)} — stops and is saved with this workout` : 'Stopwatch not started — no session time will be saved'
+  ];
+  reviewMeta.innerHTML = '';
+  lines.forEach(t => { const d = document.createElement('div'); d.textContent = t; reviewMeta.appendChild(d); });
+
+  const notes = [];
+  const rawSets = current.exercises.reduce((n, ex) => n + ex.sets.length, 0);
+  if(rawSets > sets) notes.push(`${rawSets - sets} empty set${rawSets - sets === 1 ? '' : 's'} won't be saved.`);
+  if(clean.some(ex => ex.name === 'Unnamed exercise')) notes.push('An exercise has no name — tap Modify to name it.');
+  reviewNote.textContent = notes.join(' ');
+  reviewNote.style.display = notes.length ? 'block' : 'none';
+
+  reviewBody.innerHTML = '';
+  clean.forEach(ex => reviewBody.appendChild(renderExerciseBlock(ex, { block:'hist-exercise', name:'hist-exercise-name', line:'hist-set-line' })));
+
+  reviewOverlay.classList.add('open');
+  reviewConfirmBtn.disabled = false;
+  reviewConfirmBtn.focus();
+}
+function closeWorkoutReview(){ reviewOverlay.classList.remove('open'); }
+
+saveWorkoutBtn.addEventListener('click', () => {
+  const clean = buildDraftForSave();
+  if(clean.length === 0){ alert('Log at least one set before saving.'); return; }
+  openWorkoutReview(clean);
+});
+reviewModifyBtn.addEventListener('click', () => {
+  closeWorkoutReview();
+  exerciseList.scrollIntoView({ behavior:'smooth', block:'start' });
+});
+reviewOverlay.addEventListener('click', (e) => { if(e.target === reviewOverlay) closeWorkoutReview(); });
+document.addEventListener('keydown', (e) => { if(e.key === 'Escape' && reviewOverlay.classList.contains('open')) closeWorkoutReview(); });
+
+reviewConfirmBtn.addEventListener('click', () => {
+  reviewConfirmBtn.disabled = true; // no double-saves
+  const cleanExercises = buildDraftForSave();
+  if(cleanExercises.length === 0){ closeWorkoutReview(); return; }
 
   cleanExercises.forEach(ex => rememberExercise(ex.name, ex.muscle, ex.bodyweight));
 
-  // Exercises only — the stopwatch is fully independent now (see Save Time)
-  // and must never be read or reset from here.
-  commitToTodayEntry(cleanExercises, 0);
+  // Final save ends the session: stop the stopwatch and register its time.
+  const elapsed = currentElapsed();
+  timer = { running:false, elapsedMs:0, startedAt:null };
+  saveTimer(); renderTimer();
+
+  commitToTodayEntry(cleanExercises, elapsed);
 
   current = { exercises: [] };
   saveCurrent();
   renderExercises();
+  closeWorkoutReview();
 
   renderHistory();
   renderCalendar();
   renderProgress();
   renderAttendance();
   refreshSyncBadge();
+});
+
+const autoSetTimeToggle = document.getElementById('autoSetTimeToggle');
+autoSetTimeToggle.checked = autoSetTimeEnabled();
+autoSetTimeToggle.addEventListener('change', () => {
+  localStorage.setItem(K_AUTO_SET_TIME, autoSetTimeToggle.checked ? '1' : '0');
+  renderExercises();
 });
 
 // Every save (exercises and/or time) lands in a single history record per
