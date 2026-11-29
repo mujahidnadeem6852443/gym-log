@@ -16,6 +16,10 @@ const K_ACTIVE_IDENTITY = 'gymlog_active_identity';
 const K_BODYWEIGHT_LOG = 'gymlog_bodyweight_log';
 const K_DELETED_IDS = 'gymlog_deleted_ids';   // workouts the user deleted — never restore these
 const K_BW_DELETED = 'gymlog_bw_deleted';     // body-weight dates the user deleted
+// Notes for days without a workout, { 'YYYY-MM-DD': text }. Kept apart from
+// history on purpose, so a sick day never counts as a day trained.
+const K_REST_NOTES = 'gymlog_rest_notes';
+const K_REST_NOTES_DELETED = 'gymlog_rest_notes_deleted';
 const LOCAL_IDENTITY = '__local__'; // signed-out / never-signed-in device data
 function sheetIdKey(email){ return 'gymlog_sheet_id_' + email; }
 function identityBackupKey(identity){ return 'gymlog_identity_backup_' + identity; }
@@ -26,6 +30,9 @@ let history = loadHistory();
 let timer = loadTimer();
 let exerciseDict = loadExerciseDict();
 let bodyweightLog = loadBodyweightLog();
+let restNotes = loadRestNotes();
+function loadRestNotes(){ try{ const r = localStorage.getItem(K_REST_NOTES); if(r) return JSON.parse(r) || {}; }catch(e){} return {}; }
+function saveRestNotes(){ localStorage.setItem(K_REST_NOTES, JSON.stringify(restNotes)); }
 
 function loadBodyweightLog(){ try{ const r=localStorage.getItem(K_BODYWEIGHT_LOG); if(r) return JSON.parse(r); }catch(e){} return []; }
 function saveBodyweightLog(){ localStorage.setItem(K_BODYWEIGHT_LOG, JSON.stringify(bodyweightLog)); }
@@ -80,7 +87,8 @@ function getActiveIdentity(){ return localStorage.getItem(K_ACTIVE_IDENTITY) || 
 
 function archiveActiveIdentityData(identity){
   const blob = { history, current, pendingDeletes: loadPendingDeletes(), displayName: getDisplayName(),
-    bodyweightLog, deletedIds: loadList(K_DELETED_IDS), bwDeleted: loadList(K_BW_DELETED) };
+    bodyweightLog, deletedIds: loadList(K_DELETED_IDS), bwDeleted: loadList(K_BW_DELETED),
+    restNotes, restNotesDeleted: loadList(K_REST_NOTES_DELETED) };
   localStorage.setItem(identityBackupKey(identity), JSON.stringify(blob));
 }
 
@@ -128,6 +136,8 @@ function switchActiveIdentity(newIdentity){
       bodyweightLog = bodyweightLog.concat((backup.bodyweightLog || []).filter(e => !haveDates.has(dateKey(new Date(e.date)))));
       saveList(K_DELETED_IDS, loadList(K_DELETED_IDS).concat(backup.deletedIds || []));
       saveList(K_BW_DELETED, loadList(K_BW_DELETED).concat(backup.bwDeleted || []));
+      restNotes = { ...(backup.restNotes || {}), ...restNotes };
+      saveList(K_REST_NOTES_DELETED, loadList(K_REST_NOTES_DELETED).concat(backup.restNotesDeleted || []));
       // current (the in-progress draft) deliberately keeps whatever's
       // active locally right now rather than being overwritten by a
       // possibly-stale draft from that account's last session elsewhere.
@@ -144,9 +154,12 @@ function switchActiveIdentity(newIdentity){
     bodyweightLog = (backup && backup.bodyweightLog) || [];
     saveList(K_DELETED_IDS, (backup && backup.deletedIds) || []);
     saveList(K_BW_DELETED, (backup && backup.bwDeleted) || []);
+    restNotes = (backup && backup.restNotes) || {};
+    saveList(K_REST_NOTES_DELETED, (backup && backup.restNotesDeleted) || []);
   }
 
   saveBodyweightLog();
+  saveRestNotes();
   saveHistory();
   saveCurrent();
   localStorage.setItem(K_ACTIVE_IDENTITY, newIdentity);
@@ -205,6 +218,101 @@ function noteBlock(text, label){
   el.className = 'note-text';
   el.textContent = (label ? label + ': ' : '') + text;
   return el;
+}
+
+// ---------- Rest day notes ----------
+function dayHasWorkout(key){ return history.some(h => h.exercises.length && dateKey(new Date(h.date)) === key); }
+// Writing an empty note deletes it; deletions are remembered so a sync can't
+// bring the old text back from the Sheet.
+function setRestNote(key, text){
+  const note = cleanNote(text, DAY_NOTE_MAX);
+  if(!note && !restNotes[key]) return;
+  const deleted = loadList(K_REST_NOTES_DELETED).filter(k => k !== key);
+  if(note) restNotes[key] = note;
+  else { delete restNotes[key]; deleted.push(key); }
+  saveList(K_REST_NOTES_DELETED, deleted);
+  saveRestNotes();
+}
+// If a "rest day" turns out to have a workout after all, its note becomes that
+// workout's day note, so a day only ever has one.
+function foldRestNotes(){
+  let folded = 0;
+  Object.keys(restNotes).forEach(key => {
+    const entry = history.find(h => h.exercises.length && dateKey(new Date(h.date)) === key);
+    if(!entry) return;
+    const joined = joinNotes(entry.note, restNotes[key]);
+    if(joined !== (entry.note || '')){ entry.note = joined; markDirty(entry); saveHistory(); }
+    setRestNote(key, '');
+    folded++;
+  });
+  return folded;
+}
+function afterRestNoteChange(){
+  foldRestNotes();
+  renderHistory();
+  renderCalendar();
+  if(userEmail) syncAll(false);
+}
+function createNoteTextarea(value, onInput){
+  const input = document.createElement('textarea');
+  input.className = 'note-input';
+  input.rows = 3; input.maxLength = DAY_NOTE_MAX;
+  input.placeholder = 'e.g. sick, travelling, resting a sore shoulder';
+  input.setAttribute('aria-label', 'Rest day note');
+  input.value = value;
+  if(onInput) input.addEventListener('input', () => onInput(input.value));
+  return input;
+}
+function actionRow(primaryLabel, onPrimary, onCancel){
+  const row = document.createElement('div');
+  row.className = 'edit-actions';
+  const save = document.createElement('button'); save.className = 'btn-primary'; save.textContent = primaryLabel;
+  const cancel = document.createElement('button'); cancel.className = 'btn-ghost'; cancel.textContent = 'Cancel';
+  save.addEventListener('click', onPrimary);
+  cancel.addEventListener('click', onCancel);
+  row.appendChild(save); row.appendChild(cancel);
+  return row;
+}
+// Shown under a rest day in the Calendar: read the note, or add / change it.
+function createRestNoteSection(key){
+  const wrap = document.createElement('div');
+  function view(){
+    wrap.innerHTML = '';
+    if(restNotes[key]) wrap.appendChild(noteBlock(restNotes[key], 'Note'));
+    const btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'note-add-btn';
+    btn.textContent = restNotes[key] ? 'Edit note' : '+ Add note';
+    btn.addEventListener('click', edit);
+    wrap.appendChild(btn);
+  }
+  function edit(){
+    wrap.innerHTML = '';
+    const input = createNoteTextarea(restNotes[key] || '');
+    wrap.appendChild(input);
+    wrap.appendChild(actionRow('Save Note', () => { setRestNote(key, input.value); afterRestNoteChange(); view(); }, view));
+    input.focus();
+  }
+  view();
+  return wrap;
+}
+// "Save Workout" with only a note and nothing logged today.
+async function saveDraftAsRestNote(){
+  const ok = await confirmDialog({
+    title: 'Save as a rest day note?',
+    message: "No sets are logged today, so this is saved as a rest day note. It won't count as a workout.",
+    confirmLabel: 'Save note', cancelLabel: 'Not yet', danger: false
+  });
+  if(!ok) return;
+  const note = buildDayNote();
+  if(!note) return;
+  const key = dateKey(new Date());
+  setRestNote(key, joinNotes(restNotes[key], note));
+  delete current.note;
+  current.exercises.forEach(ex => delete ex.note);
+  openNoteFields.delete(current);
+  saveCurrent(); renderExercises();
+  dayNoteSlot.appendChild(noteBlock("Saved as today's rest day note. You'll find it in History and the Calendar."));
+  afterRestNoteChange();
 }
 
 // ---------- Timer ----------
@@ -1220,7 +1328,8 @@ saveWorkoutBtn.addEventListener('click', () => {
   const clean = buildDraftForSave();
   const dayNote = buildDayNote();
   if(!canSaveDraft(clean, dayNote)){
-    alert(dayNote ? 'Log at least one set before saving. Your note is kept.' : 'Log at least one set before saving.');
+    if(dayNote) saveDraftAsRestNote();
+    else alert('Log at least one set before saving.');
     return;
   }
   openWorkoutReview(clean, dayNote);
@@ -1274,6 +1383,7 @@ function commitToTodayEntry(newExercises, elapsedMs, note){
     existing.durationMs = (existing.durationMs || 0) + (elapsedMs || 0);
     if(note) existing.note = joinNotes(existing.note, note);
     saveEditedEntry(existing, mergedExercises); // saved to disk synchronously; Sheet sync runs in background
+    foldRestNotes();
   } else {
     const id = uid();
     const entry = {
@@ -1287,6 +1397,7 @@ function commitToTodayEntry(newExercises, elapsedMs, note){
     };
     history.unshift(entry);
     saveHistory();
+    foldRestNotes();
     syncAll(false);
   }
 }
@@ -1311,6 +1422,59 @@ function matchesHistoryQuery(entry, query){
   if(entry.exercises.some(ex => ex.name.toLowerCase().includes(query) || (ex.note || '').toLowerCase().includes(query))) return true;
   if((entry.note || '').toLowerCase().includes(query)) return true;
   return formatDate(entry.date).toLowerCase().includes(query);
+}
+
+function restDateLabel(iso){
+  return new Date(iso).toLocaleDateString(undefined, { weekday:'short', month:'short', day:'numeric' });
+}
+function matchesRestQuery(item, query){
+  return (restNotes[item.restKey] || '').toLowerCase().includes(query)
+    || (restDateLabel(item.date) + ' rest day').toLowerCase().includes(query);
+}
+function renderRestHistoryItem({ restKey, date }){
+  const editId = 'rest:' + restKey;
+  const isEditing = editingEntryId === editId;
+  const item = document.createElement('div');
+  item.className = 'history-item';
+  const head = document.createElement('div');
+  head.className = 'history-head';
+  head.innerHTML = `
+    <div>
+      <div class="history-date">${restDateLabel(date)}<span class="sync-tag">Rest day</span></div>
+      <div class="history-meta">Note only · not counted as a workout</div>
+    </div>
+    <div class="history-chevron">▾</div>
+  `;
+  const body = document.createElement('div');
+  body.className = 'history-body' + (isEditing ? ' open' : '');
+  if(isEditing){
+    if(!editDraft || editDraft.id !== editId) editDraft = { id: editId, note: restNotes[restKey] };
+    const done = () => { editingEntryId = null; editDraft = null; };
+    body.appendChild(createNoteTextarea(editDraft.note, value => { editDraft.note = value; }));
+    body.appendChild(actionRow('Save Changes',
+      () => { const note = editDraft.note; done(); setRestNote(restKey, note); afterRestNoteChange(); },
+      () => { done(); renderHistory(); }));
+  } else {
+    body.appendChild(noteBlock(restNotes[restKey]));
+    const actions = document.createElement('div');
+    actions.className = 'hist-actions';
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn-ghost'; editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', () => { editingEntryId = editId; editDraft = null; renderHistory(); });
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn-danger'; delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async () => {
+      const ok = await confirmDialog({ title: 'Delete rest day note?', message: `The note for ${restDateLabel(date)} will be removed.`, confirmLabel: 'Delete' });
+      if(!ok) return;
+      setRestNote(restKey, '');
+      afterRestNoteChange();
+    });
+    actions.appendChild(editBtn); actions.appendChild(delBtn);
+    body.appendChild(actions);
+  }
+  head.addEventListener('click', () => { if(!isEditing) body.classList.toggle('open'); });
+  item.appendChild(head); item.appendChild(body);
+  return item;
 }
 
 const historyPeriodNav = document.getElementById('historyPeriodNav');
@@ -1338,7 +1502,19 @@ function renderHistory(){
   historyList.innerHTML = '';
   const query = historySearch.value.trim().toLowerCase();
   const searching = !!query;
-  const matched = searching ? history.filter(h => matchesHistoryQuery(h, query)) : history;
+  // Rest day notes sit in the same list, in date order.
+  const restItems = Object.keys(restNotes).filter(key => !dayHasWorkout(key)).map(key => {
+    const [y, m, d] = key.split('-').map(Number);
+    return { restKey: key, date: new Date(y, m - 1, d, 12).toISOString() };
+  });
+  const all = history.concat(restItems).sort((a, b) => new Date(b.date) - new Date(a.date));
+  // The note being edited may have just become part of a workout.
+  if(editingEntryId && editingEntryId.startsWith('rest:') && !restItems.some(r => 'rest:' + r.restKey === editingEntryId)){
+    editingEntryId = null; editDraft = null;
+  }
+  const matched = searching
+    ? all.filter(h => h.restKey ? matchesRestQuery(h, query) : matchesHistoryQuery(h, query))
+    : all;
 
   let visible = matched;
   if(searching || matched.length === 0){
@@ -1356,7 +1532,7 @@ function renderHistory(){
     historyPeriodNext.disabled = historyPageWeek >= newestWeek;
   }
 
-  if(history.length === 0){
+  if(all.length === 0){
     historyEmptyNote.style.display = 'block';
     historyEmptyNote.textContent = 'No saved workouts yet.';
   } else if(matched.length === 0){
@@ -1370,6 +1546,7 @@ function renderHistory(){
   }
 
   visible.forEach(entry => {
+    if(entry.restKey){ historyList.appendChild(renderRestHistoryItem(entry)); return; }
     const item = document.createElement('div');
     item.className = 'history-item';
 
@@ -1806,7 +1983,7 @@ function renderCalendar(){
       const abbr = muscleAbbrForDay(entries);
       marker = abbr ? `<span class="cal-muscle">${abbr}</span>` : '<span class="cal-dot"></span>';
     } else if(isPastOrToday){
-      marker = '<span class="cal-dot-rest"></span>';
+      marker = restNotes[key] ? '<span class="cal-note" title="Has a note">✎</span>' : '<span class="cal-dot-rest"></span>';
     }
     el.innerHTML = `<span>${day}</span>` + marker;
     el.addEventListener('click', () => showDayDetail(key));
@@ -1851,6 +2028,9 @@ function showDayDetail(key){
       if(entry.note) dayDetailBody.appendChild(noteBlock(entry.note, 'Day note'));
     });
   }
+
+  // Rest days (today or earlier) can carry a note of their own.
+  if(!dayHasWorkout(key) && key <= dateKey(new Date())) dayDetailBody.appendChild(createRestNoteSection(key));
 
   dayDetail.classList.add('open');
 }
@@ -2995,6 +3175,7 @@ function refreshAfterIdentitySwitch(){
   historyPageWeek = null; musclePageWeek = null; progressPageMonth = null; progressPageMonthFor = null;
   weekPageOffset = 0; monthPageHalf = null;
   renderBodyweight();
+  dayDetail.classList.remove('open'); // may be showing the other account's note
   displayNameInput.value = getDisplayName();
   renderBrandGreeting();
   renderExercises();
@@ -4004,6 +4185,7 @@ function exercisesFromNewFormatRows(rows){
 // flow and the Settings restore button.
 function describeRestore(r){
   const parts = [];
+  if(r.notes > 0) parts.push(`${r.notes} rest day note${r.notes===1?'':'s'}`);
   if(r.workouts > 0) parts.push(`${r.workouts} workout${r.workouts===1?'':'s'}`);
   if(r.weights > 0) parts.push(`${r.weights} weight entr${r.weights===1?'y':'ies'}`);
   if(r.muscles > 0) parts.push(`muscle groups for ${r.muscles} exercise${r.muscles===1?'':'s'}`);
@@ -4034,7 +4216,7 @@ async function restoreFromSheet(){
 }
 
 async function restoreFromSheetLocked(){
-  const nothing = { workouts: 0, weights: 0, muscles: 0 };
+  const nothing = { workouts: 0, weights: 0, muscles: 0, notes: 0 };
   const who = userEmail;
   if(!who) return nothing;
   const token = await getValidToken();
@@ -4068,6 +4250,9 @@ async function restoreFromSheetLocked(){
   loadList(K_BW_DELETED).forEach(k => existingWeightDates.add(k));
   let restoredWeightCount = 0;
   let musclesFilled = 0;
+  // Same policy for rest day notes: this device wins, deletions stay deleted.
+  const skipNoteDates = new Set(Object.keys(restNotes).concat(loadList(K_REST_NOTES_DELETED)));
+  const restoredNoteDates = new Set();
 
   (data.sheets || []).forEach(sheet => {
     const title = sheet.properties.title;
@@ -4109,6 +4294,18 @@ async function restoreFromSheetLocked(){
         bodyweightLog.push({ id: uid(), date: new Date(Number(y), Number(mo) - 1, Number(d), 12).toISOString(), weight });
         existingWeightDates.add(dateStr);
         restoredWeightCount++;
+      }
+      return;
+    }
+    if(title === REST_NOTES_TAB){
+      const rows = (sheet.data && sheet.data[0] && sheet.data[0].rowData) || [];
+      for(let i = 1; i < rows.length; i++){
+        const cells = rows[i].values || [];
+        const day = (cells[0] && cells[0].formattedValue) || '';
+        const note = cleanNote(cells[1] && cells[1].formattedValue, DAY_NOTE_MAX);
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(day) || !note || skipNoteDates.has(day)) continue;
+        restNotes[day] = joinNotes(restNotes[day], note);
+        restoredNoteDates.add(day);
       }
       return;
     }
@@ -4206,7 +4403,12 @@ async function restoreFromSheetLocked(){
     saveBodyweightLog();
     renderBodyweight();
   }
-  return { workouts: incoming.length, weights: restoredWeightCount, muscles: musclesFilled };
+  if(restoredNoteDates.size) saveRestNotes();
+  if(foldRestNotes() || restoredNoteDates.size){
+    renderHistoryUnlessEditing();
+    renderCalendar();
+  }
+  return { workouts: incoming.length, weights: restoredWeightCount, muscles: musclesFilled, notes: restoredNoteDates.size };
 }
 
 // A day this device already has can come back from the Sheet under an id it
@@ -4407,6 +4609,61 @@ async function syncBodyweightSheet(token){
   }
 }
 
+// Rest day notes have their own tab, merged exactly like Body Weight: read
+// first, this device wins, deletions are applied, hand-typed rows are kept.
+// Written as RAW so a note starting with "=" stays text.
+const REST_NOTES_TAB = 'Rest Day Notes';
+async function syncRestNotesSheet(token){
+  if(!sheetMetaCache) await loadSheetMeta(token);
+  if(sheetMetaCache[REST_NOTES_TAB] == null && !Object.keys(restNotes).length) return; // nothing to create it for
+  await ensureAggregateSheet(token, REST_NOTES_TAB, ['Date', 'Note']);
+  const readRes = await gfetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${REST_NOTES_TAB}'!A2:B5000`)}?valueRenderOption=UNFORMATTED_VALUE`,
+    { headers:{ Authorization:'Bearer '+token } }
+  );
+  if(!readRes.ok) throw new Error('Could not read rest day notes (' + readRes.status + ')');
+  const sheetRows = ((await readRes.json()).values) || [];
+
+  const deleted = new Set(loadList(K_REST_NOTES_DELETED));
+  const local = new Set(Object.keys(restNotes));
+  const unrecognised = [];
+  let added = 0;
+  sheetRows.forEach(row => {
+    if(!row.length || row.every(c => c === '')) return;
+    const day = parseSheetDate(row[0]);
+    const note = cleanNote(row[1] ?? '', DAY_NOTE_MAX);
+    if(!day || !note){ unrecognised.push([row[0] ?? '', row[1] ?? '']); return; }
+    if(local.has(day) || deleted.has(day)) return;
+    restNotes[day] = joinNotes(restNotes[day], note);
+    added++;
+  });
+  if(added) saveRestNotes();
+  // A note for a day that has a workout moves into it — upload that too.
+  const folded = foldRestNotes();
+  if(folded) syncQueued = true;
+  if(added || folded){ renderHistoryUnlessEditing(); renderCalendar(); }
+
+  const rows = Object.keys(restNotes).sort().map(day => [day, restNotes[day]]).concat(unrecognised);
+  const same = rows.length === sheetRows.length && rows.every((r, i) =>
+    String(r[0]) === String(sheetRows[i][0] ?? '') && String(r[1]) === String(sheetRows[i][1] ?? ''));
+  if(same) return;
+
+  if(rows.length){
+    const writeRes = await gfetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${REST_NOTES_TAB}'!A2:B${rows.length + 1}`)}?valueInputOption=RAW`,
+      { method:'PUT', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' }, body: JSON.stringify({ values: rows }) }
+    );
+    if(!writeRes.ok) throw new Error('Failed to write rest day notes (' + writeRes.status + ')');
+  }
+  if(sheetRows.length > rows.length){
+    const clearRes = await gfetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${REST_NOTES_TAB}'!A${rows.length + 2}:B5000`)}:clear`,
+      { method:'POST', headers:{ Authorization:'Bearer '+token, 'Content-Type':'application/json' } }
+    );
+    if(!clearRes.ok) throw new Error('Failed to tidy rest day notes (' + clearRes.status + ')');
+  }
+}
+
 // Only one sync runs at a time. Asking again while one is running doesn't
 // start a second (which would write the same rows twice) — it runs once more
 // afterwards, picking up whatever changed.
@@ -4491,7 +4748,7 @@ async function syncLocked(showAlerts){
   // A device with no history never blanks the summary tabs.
   const steps = [];
   if(history.length) steps.push(syncAttendanceSheets);
-  steps.push(syncBodyweightSheet, syncDisplayNameToSheet, syncWeightUnitToSheet, migrateAllDateSheets);
+  steps.push(syncBodyweightSheet, syncRestNotesSheet, syncDisplayNameToSheet, syncWeightUnitToSheet, migrateAllDateSheets);
   for(const step of steps){
     if(userEmail !== who) return;
     try{ await step(token); }
@@ -4507,7 +4764,7 @@ async function syncLocked(showAlerts){
 sheetSyncNow.addEventListener('click', () => syncAll(true));
 
 restoreFromSheetBtn.addEventListener('click', async () => {
-  if(!confirm('Rebuild workout history and body weight log from your Google Sheet? Anything already saved on this phone stays untouched — this only adds workouts and weight entries found in the Sheet that aren\'t here yet.')) return;
+  if(!confirm('Rebuild workout history, body weight log and rest day notes from your Google Sheet? Anything already saved on this phone stays untouched — this only adds what is found in the Sheet and isn\'t here yet.')) return;
   restoreFromSheetBtn.disabled = true;
   const originalText = restoreFromSheetBtn.textContent;
   restoreFromSheetBtn.textContent = 'Restoring…';
