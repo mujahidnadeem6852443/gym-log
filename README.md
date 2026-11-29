@@ -39,6 +39,13 @@ Exercises can contain as many sets as needed.
 
 Your current workout is automatically saved locally while you are entering it.
 
+**Save Workout opens a final check first.** You see the complete workout as it
+will be stored — every set, drop sets, the automatic set / rest times, total
+load and the session time — plus a heads-up about anything odd (empty sets
+that won't be saved, an exercise with no name). **Modify** takes you back to
+fix it with nothing lost (the stopwatch keeps running); saving again shows
+the check again, and **Confirm & Save** is the real save.
+
 A **Today's load** figure sits above the exercise list, updating live as you
 log sets — the same reps × weight, summed-across-sets math behind the
 Weekly/Monthly/Yearly Attendance totals below, just scoped to today. If
@@ -93,17 +100,39 @@ You can:
 
 Workout duration is stored with the day's workout and can also be synchronized to Google Sheets.
 
+**It starts and stops itself, if you let it.** If you forgot to press Start,
+the stopwatch starts automatically the moment you log your first set (a
+note under it says so) — but only if it's sitting untouched at 00:00:00, so a
+stopwatch you've started, paused or reset yourself is never overridden. When
+you save the workout it stops and its time is stored with the workout, so a
+forgotten Stop never loses the session length. Pressing Start / Stop / Reset
+yourself always works exactly as before.
+
 ### ⏲ Per-Set Timing
 
-Independent of the overall session stopwatch above, Gym Log can time each
-individual set and the rest before it.
+**Rest is timed automatically — there's nothing to press.** A set counts as
+done the moment you write its reps down, and the rest ends when you add the
+next set (the **+** button) or the next exercise. A **Resting** counter runs
+under your exercises in between, and the finished rest shows on the next set
+(`Rest 01:00`) and is saved with the workout. It carries across exercises,
+not just within one, and the very first set of a workout has no rest.
 
-Tap **Start Set** when you begin a set and **Stop** when you finish — the
-button live-updates while running. The moment you stop, a **Resting**
-countdown appears on whichever set you're about to do next — even the
-first set of a new exercise — so rest is tracked continuously through your
-whole workout, not just within one exercise. Starting that next set
-finalizes the rest time.
+**Set time can be automatic too, and is always optional.** From adding a set
+to writing its reps down is shown as `Set 00:35`, live while the set is in
+progress. You stay in control:
+
+- Turn **Auto set time** off above your exercises and set times stop being
+  recorded (rest is always timed).
+- Tap the **✕** next to a set's time to skip it for just that set.
+- The first set of a workout never gets an automatic set time — its row may
+  have been sitting there long before you did the set.
+- For exact timing, **Start Set** / **Stop** still work and take priority:
+  Start marks the true beginning of the set (ending the rest before it), and
+  Stop its true end.
+
+Automatic times ignore the obviously wrong: a rest over an hour, or an
+automatic set time over five minutes (a row added well before you did the
+set), is dropped rather than recorded.
 
 Every exercise shows a running summary once at least one of its sets has
 been timed:

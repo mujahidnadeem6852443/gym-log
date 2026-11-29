@@ -503,6 +503,40 @@
   .history-search:focus{border-color:var(--blue);}
   .history-search::placeholder{color:var(--muted);}
 
+
+  /* Automatic rest / set time + final review */
+  .timer-note{font-size:11px; color:var(--muted); margin-top:12px; line-height:1.4;}
+  .auto-set-toggle{
+    display:flex; align-items:center; gap:7px; justify-content:center; flex-wrap:wrap;
+    font-size:12px; color:var(--text); margin:-4px 0 12px; cursor:pointer;
+  }
+  .auto-set-toggle em{color:var(--muted); font-style:normal;}
+  .auto-set-toggle input{width:auto; margin:0;}
+  .set-timer-auto{color:var(--blue);}
+  .set-skip-btn{background:none; border:none; color:#5a5e64; font-size:13px; padding:4px 6px;}
+  .rest-banner{
+    margin:10px 0 0; padding:10px 12px; border-radius:10px; text-align:center;
+    font-family:var(--mono); font-size:12px; color:var(--muted);
+    background:rgba(230,179,77,0.10); border:1px solid rgba(230,179,77,0.25);
+  }
+  .rest-banner #restBannerTime{color:#e6b34d; font-weight:700;}
+  .review-overlay{
+    position:fixed; inset:0; z-index:80; display:none; align-items:flex-end; justify-content:center;
+    background:rgba(0,0,0,0.62);
+  }
+  .review-overlay.open{display:flex;}
+  .review-card{
+    width:100%; max-width:560px; max-height:90vh; display:flex; flex-direction:column;
+    background:var(--panel); border:1px solid var(--line); border-radius:16px 16px 0 0;
+    padding:18px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+  .review-title{font-size:13px; font-weight:800; letter-spacing:1px; text-transform:uppercase; color:var(--text);}
+  .review-meta{font-family:var(--mono); font-size:12px; color:var(--blue); margin:8px 0 10px; line-height:1.6;}
+  .review-note{font-size:12px; color:#e6b34d; margin:0 0 10px; line-height:1.4;}
+  .review-scroll{overflow-y:auto; flex:1; min-height:0; padding-bottom:6px;}
+  .review-actions{display:flex; gap:8px; margin-top:12px;}
+  .review-actions button{flex:1;}
+
   /* In-place workout editor, reuses the exercise/set-row styling */
   .edit-form{margin-top:10px;}
   .edit-actions{display:flex; gap:8px; margin-top:12px;}
@@ -620,12 +654,15 @@
     <button id="timerSaveBtn" class="btn-stop">Save Time</button>
     <button id="timerResetBtn" class="btn-ghost">Reset</button>
   </div>
+  <div class="timer-note" id="timerNote" style="display:none;"></div>
 </div>
 
 <section>
   <div class="section-title">Today's Workout</div>
   <div id="todayLoadSummary" class="today-load-summary"></div>
+  <label class="auto-set-toggle"><input type="checkbox" id="autoSetTimeToggle"> <span>Auto set time</span> <em>· rest is always timed</em></label>
   <div id="exerciseList"></div>
+  <div class="rest-banner" id="restBanner" style="display:none;"><span id="restBannerTime"></span><span class="rest-banner-hint"> · ends when you add your next set or exercise</span></div>
   <button class="add-exercise-btn" id="addExerciseBtn">+ Add Exercise</button>
   <button class="save-workout-btn btn-stop" id="saveWorkoutBtn">Save Workout</button>
 </section>
@@ -762,6 +799,19 @@
     <div id="bwLogList" class="progress-session-list"></div>
   </div>
 </section>
+
+<div class="review-overlay" id="reviewOverlay">
+  <div class="review-card" role="dialog" aria-modal="true" aria-labelledby="reviewTitle">
+    <div class="review-title" id="reviewTitle">Check your workout</div>
+    <div class="review-meta" id="reviewMeta"></div>
+    <div class="review-note" id="reviewNote" style="display:none;"></div>
+    <div class="review-scroll" id="reviewBody"></div>
+    <div class="review-actions">
+      <button class="btn-ghost" id="reviewModifyBtn" type="button">✎ Modify</button>
+      <button class="btn-stop" id="reviewConfirmBtn" type="button">Confirm &amp; Save</button>
+    </div>
+  </div>
+</div>
 
 <div class="toast" id="toast"></div>
 
