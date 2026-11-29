@@ -1024,6 +1024,26 @@ Add to Home screen
 
 ---
 
+# 🩺 Troubleshooting
+
+**The app is stuck on the Gym Log logo.** This used to happen after an update
+when your phone briefly held a new page with an old script (GitHub Pages
+caches files for 10 minutes). Three things now prevent and recover from it:
+
+- The app's service worker always checks the server for fresh files when
+  you're online, so the page and script can't come from different releases.
+- A start-up watchdog: if the app hasn't started after ~8 seconds, the logo
+  screen shows **Fix and reload**, which clears the app's cached files and
+  reloads. It never touches your saved workouts.
+- One broken section of saved data can no longer stop the whole app from
+  starting.
+
+If you're stuck on an older version of the app, wait up to 10 minutes and
+reopen it. Avoid clearing the site's data in your browser settings — that also
+deletes anything on the device that hasn't synced to your Sheet yet.
+
+---
+
 # 🧱 Technology Stack
 
 Gym Log intentionally uses a small stack:
