@@ -2673,11 +2673,12 @@ let sheetMetaCache = null; // { [tabTitle]: sheetId } for the current spreadshee
 // Signed in means "an account is linked on this device" (userEmail) and
 // stays that way until the user taps Sign out — there is no timeout. The
 // token-client OAuth flow used here (no backend, so no refresh token) only
-// issues ~1hr access tokens, so the *connection* to Google is renewed
-// quietly in the background (see keepConnectionAlive below) without ever
-// touching the signed-in state. If a renewal is blocked, the account stays
-// signed in, everything keeps working locally, and sync resumes on the next
-// successful renewal or tap.
+// issues ~1hr access tokens, so the *connection* to Google has to be renewed
+// now and then — which needs a popup. A popup the user didn't ask for can
+// take over the screen (notably in an installed iPhone app), so renewal only
+// ever happens off a real tap: saving a workout, Sync, or the Reconnect sync
+// button (see renewConnection). Until then the account stays signed in,
+// everything keeps working locally, and sync catches up on that tap.
 function tokenLive(){
   return !!accessToken && Date.now() < tokenExpiry;
 }
@@ -2807,11 +2808,10 @@ function initTokenClientIfReady(){
 
   if(userEmail){
     if(!tokenLive()){
-      // The stored token has expired (app was closed for a while) — renew
-      // it silently. Some browsers only allow this off a real tap, in which
-      // case it quietly fails and keepConnectionAlive retries on the next
-      // tap; the account itself stays signed in either way.
-      renewConnection().then(() => syncAll(false)).then(ingestFromSheetQuietly).catch(() => {});
+      // The stored token has expired (app was closed for a while). Don't
+      // open a Google popup at launch — it catches people off guard and can
+      // take over the screen. The account stays signed in ("sync paused"),
+      // and the connection is renewed on the next save / Sync / Reconnect tap.
     } else if(!spreadsheetId){
       // The persisted token is still valid, so there's nothing to
       // reconnect — but spreadsheetId itself only ever gets resolved as a
@@ -2856,30 +2856,8 @@ signOutBtn.addEventListener('click', () => {
   updateAuthUI();
 });
 
-// Keeps the Google connection alive for as long as the app is open or gets
-// reopened — the account is never signed out by any of this. Renews the
-// ~1hr token shortly before it lapses, when the app comes back to the
-// foreground or the network returns, and (because browsers only allow the
-// renewal popup off a real tap) on the first tap after it has lapsed. Failed
-// attempts back off so a blocked renewal isn't retried every minute.
-let lastRenewFailAt = 0;
-function keepConnectionAlive(viaTap){
-  if(!userEmail || !tokenClient) return;
-  const expiringSoon = !accessToken || Date.now() > tokenExpiry - 5 * 60 * 1000;
-  if(!expiringSoon) return;
-  const wait = viaTap ? 2 * 60 * 1000 : 10 * 60 * 1000;
-  if(lastRenewFailAt && Date.now() - lastRenewFailAt < wait) return;
-  renewConnection(true)
-    .then(() => { lastRenewFailAt = 0; return syncAll(false); })
-    .catch(() => { lastRenewFailAt = Date.now(); });
-}
-setInterval(() => keepConnectionAlive(false), 60 * 1000);
-document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible') keepConnectionAlive(false); });
-window.addEventListener('online', () => keepConnectionAlive(false));
-document.addEventListener('click', (e) => { if(!(e.target.closest && e.target.closest('#signOutBtn'))) keepConnectionAlive(true); }, true);
 reconnectBtn.addEventListener('click', () => {
-  lastRenewFailAt = 0;
-  renewConnection().then(() => syncAll(true)).catch(() => {
+  renewConnection().then(() => syncAll(true)).then(ingestFromSheetQuietly).catch(() => {
     setSyncStatus('err', "Couldn't reconnect to Google yet — check your connection and try again. Your data is safe on this device.");
   });
 });
@@ -2996,7 +2974,7 @@ async function afterSignIn(){
 // at "reconnect your Google account" instead of a raw error string.
 function isAuthError(err){
   const msg = (err && err.message) || '';
-  return /not configured|access_denied|interaction_required|consent_required|invalid_grant|login_required|popup|timeout|token/i.test(msg);
+  return /not configured|access_denied|interaction_required|consent_required|invalid_grant|login_required|popup|timeout|needs_tap|token/i.test(msg);
 }
 
 // One renewal at a time: concurrent callers (a sync and a tap, say) share
@@ -3006,6 +2984,9 @@ let pendingTokenFail = null;
 function renewConnection(force){
   if(!force && tokenLive()) return Promise.resolve(accessToken);
   if(!tokenClient) return Promise.reject(new Error('Not configured'));
+  // Only ever open the Google popup in response to a tap. Background callers
+  // (launch, timers, retries) get a quiet rejection instead.
+  if(navigator.userActivation && !navigator.userActivation.isActive) return Promise.reject(new Error('needs_tap'));
   if(renewInFlight) return renewInFlight;
   const attempt = new Promise((resolve, reject) => {
     const timer = setTimeout(() => fail(new Error('timeout')), 20000);

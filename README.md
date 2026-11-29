@@ -451,17 +451,16 @@ or leaving it for days doesn't sign you out.
 
 Google only hands a browser-only app like this a short-lived (about an
 hour) access token — there's no way around that without a backend server —
-so what Gym Log keeps alive in the background is the *connection*, never
-your signed-in status:
+and renewing it needs a Google popup. So what Gym Log keeps alive is your
+signed-in status, and the connection is renewed **only when you tap
+something**, never on its own (an unexpected popup can take over the screen,
+especially in an installed iPhone app):
 
-- It quietly renews the connection shortly before it lapses, when you come
-  back to the app, when your network returns, and on your first tap after
-  it has lapsed (browsers only allow Google's renewal popup off a real tap).
-- If a renewal is blocked, you're **still signed in**: Settings shows
-  "Signed in · sync paused" with a one-tap **Reconnect sync** button, the
-  sync status says it's reconnecting, and everything you log is saved on
-  this device and synced as soon as the connection is back. Failed attempts
-  back off, so it isn't retried every minute.
+- Saving a workout, tapping **Sync**, or tapping **Reconnect sync** in
+  Settings renews the connection on the spot and syncs.
+- Until then you're **still signed in**: Settings shows "Signed in · sync
+  paused", and everything you log is saved on this device and synced the
+  moment the connection is renewed.
 - Your data is never at risk from any of this — it's on this device first,
   and the Sheet catches up afterward.
 
