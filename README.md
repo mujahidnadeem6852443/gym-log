@@ -39,12 +39,14 @@ Exercises can contain as many sets as needed.
 
 Your current workout is automatically saved locally while you are entering it.
 
-**Exercise names are remembered and suggested as you type.** Tap the name field
-to see every saved exercise in a scrollable list (touch and drag to scroll; a
-tap picks one). Added one by mistake? Tap the **✕** beside it — you'll be asked
-to confirm in an in-app dialog, and it stops being suggested. Your logged workouts and Progress
-are never touched by this, and if you deliberately use that name again it
-comes back.
+**Exercises you've logged are suggested as you type.** A name is suggested only
+once it has been saved in a workout with at least one set — just typing it isn't
+enough, and fixing a typo with **Edit**, or deleting the workout, removes the old
+name. Tap the name field to see every logged exercise in a scrollable list (touch
+and drag to scroll; a tap picks one). Don't want one suggested any more? Tap the
+**✕** beside it — you'll be asked to confirm in an in-app dialog. Your logged
+workouts and Progress are never touched by this, and if you log that name again
+it comes back.
 
 **Save Workout opens a final check first.** You see the complete workout as it
 will be stored — every set, drop sets, the automatic set / rest times, total

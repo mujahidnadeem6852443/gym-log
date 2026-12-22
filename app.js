@@ -417,12 +417,10 @@ setInterval(() => { if(timer.running) renderTimer(); }, 1000);
 renderTimer();
 
 // ---------- Exercise dictionary ----------
-// A standalone, persistent list of {name, muscle} — separate from history,
-// so a name (and its muscle group, once set) is remembered the moment you
-// type it, not only after the whole workout gets saved. Most-recently-used
-// name sits at the front; matching is case-insensitive so "Bench Press" and
-// "bench press" collapse into one remembered entry (keeping whichever
-// casing you used last).
+// Remembers the muscle group and bodyweight setting of each logged exercise,
+// so picking the name again fills them in. Written only when a workout is
+// saved or restored. It does not decide which names are suggested (see
+// getExerciseSuggestions). Matching is case-insensitive.
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Biceps', 'Triceps', 'Forearms', 'Shoulders', 'Legs', 'Abs'];
 const MUSCLE_ABBR = { Chest:'C', Back:'B', Biceps:'Bi', Triceps:'Tri', Forearms:'F', Shoulders:'S', Legs:'L', Abs:'A' };
 
@@ -455,7 +453,7 @@ function removeSavedExercise(name){
 }
 function getAutocompleteSuggestions(){
   const hidden = new Set(loadHiddenExercises());
-  return getExerciseSuggestions().filter(n => !hidden.has(n.toLowerCase()));
+  return getExerciseSuggestions().filter(n => !hidden.has(n.toLowerCase()) && n !== 'Unnamed exercise');
 }
 
 function getMuscleForExercise(name){
@@ -470,25 +468,19 @@ function getBodyweightForExercise(name){
   return found ? !!found.bodyweight : false;
 }
 
-// Dictionary entries first (most-recent-first), then anything already in
-// history that somehow isn't in the dictionary yet (e.g. workouts restored
-// from the Sheet before this feature existed) — so nothing already logged
-// is ever missing from suggestions.
+// Only names that have actually been logged in a saved workout, most recent
+// first. A name that was merely typed is never suggested, and one that no
+// longer appears in any workout (deleted, or a typo fixed with Edit) drops out.
 function getExerciseSuggestions(){
   const seen = new Map();
-  let order = 0;
-  exerciseDict.forEach(e => {
-    const key = e.name.toLowerCase();
-    if(!seen.has(key)) seen.set(key, { name: e.name, order: order++ });
-  });
   history.forEach(entry => {
     entry.exercises.forEach(ex => {
-      const key = ex.name.trim().toLowerCase();
-      if(!key || seen.has(key)) return;
-      seen.set(key, { name: ex.name.trim(), order: order++ });
+      const name = ex.name.trim();
+      const key = name.toLowerCase();
+      if(key && ex.sets.length && !seen.has(key)) seen.set(key, name);
     });
   });
-  return [...seen.values()].sort((a, b) => a.order - b.order).map(v => v.name);
+  return [...seen.values()];
 }
 
 // history is stored newest-first, so the first exercise-name match found is
@@ -1221,7 +1213,6 @@ function renderExercises(focusId){
 
     const muscleSelect = createMuscleSelect(ex.muscle, (value) => {
       ex.muscle = value; saveCurrent();
-      rememberExercise(ex.name, value, ex.bodyweight);
     });
     card.appendChild(muscleSelect);
 
@@ -1232,7 +1223,6 @@ function renderExercises(focusId){
     bwCheckbox.checked = !!ex.bodyweight;
     bwCheckbox.addEventListener('change', e => {
       ex.bodyweight = e.target.checked; saveCurrent();
-      rememberExercise(ex.name, ex.muscle, ex.bodyweight);
       renderExercises();
     });
     bwLabel.appendChild(bwCheckbox);
@@ -1255,7 +1245,6 @@ function renderExercises(focusId){
 
     nameInput.addEventListener('input', e => { ex.name = e.target.value; saveCurrent(); updateLastPerf(); });
     nameInput.addEventListener('blur', () => {
-      rememberExercise(ex.name, ex.muscle, ex.bodyweight);
       if(!ex.muscle){
         const known = getMuscleForExercise(ex.name);
         if(known){ ex.muscle = known; muscleSelect.value = known; saveCurrent(); }
@@ -1265,7 +1254,6 @@ function renderExercises(focusId){
       ex.name = name; saveCurrent(); updateLastPerf();
       const known = getMuscleForExercise(name);
       if(known){ ex.muscle = known; muscleSelect.value = known; }
-      rememberExercise(name, ex.muscle, ex.bodyweight);
       saveCurrent();
     });
 
@@ -1683,7 +1671,6 @@ function renderEditForm(container, entry){
 
       const muscleSelect = createMuscleSelect(ex.muscle, (value) => {
         ex.muscle = value;
-        rememberExercise(ex.name, value, ex.bodyweight);
       });
       card.appendChild(muscleSelect);
 
@@ -1694,7 +1681,6 @@ function renderEditForm(container, entry){
       bwCheckbox.checked = !!ex.bodyweight;
       bwCheckbox.addEventListener('change', e => {
         ex.bodyweight = e.target.checked;
-        rememberExercise(ex.name, ex.muscle, ex.bodyweight);
         renderDraftExercises();
       });
       bwLabel.appendChild(bwCheckbox);
@@ -1703,7 +1689,6 @@ function renderEditForm(container, entry){
 
       nameInput.addEventListener('input', e => { ex.name = e.target.value; });
       nameInput.addEventListener('blur', () => {
-        rememberExercise(ex.name, ex.muscle, ex.bodyweight);
         if(!ex.muscle){
           const known = getMuscleForExercise(ex.name);
           if(known){ ex.muscle = known; muscleSelect.value = known; }
@@ -1713,7 +1698,6 @@ function renderEditForm(container, entry){
         ex.name = name;
         const known = getMuscleForExercise(name);
         if(known){ ex.muscle = known; muscleSelect.value = known; }
-        rememberExercise(name, ex.muscle, ex.bodyweight);
       });
 
       ex.sets.forEach((set, idx) => {
